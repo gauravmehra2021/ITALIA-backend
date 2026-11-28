@@ -81,21 +81,50 @@ public sealed class MongoDbInitializer(
         logger.LogInformation("Seeded initial SS Europa collections in MongoDB.");
     }
 
+    private const string DefaultRootEmail = "admin@sseuropa.com";
+
+    /// <summary>
+    /// There is exactly one Super Admin. Which account it is:
+    ///   1. the account named in Seed:SuperAdminEmail (or SUPERADMIN_EMAIL), when set and it exists;
+    ///   2. otherwise the account that is already the protected Super Admin in this database — so changing
+    ///      its email (in the database or the panel) is respected and never creates a second account;
+    ///   3. only a database with no Super Admin at all gets a new one (Seed:SuperAdminEmail or admin@sseuropa.com).
+    /// Every other account holding the role is downgraded to Admin.
+    /// </summary>
     private async Task EnsureSuperAdminAsync(CancellationToken ct)
     {
-        // 1. Check or create admin@sseuropa.com
-        var adminPassword = configuration["Seed:SuperAdminPassword"]
-            ?? configuration["SUPERADMIN_DEFAULT_PASSWORD"]
-            ?? Environment.GetEnvironmentVariable("SUPERADMIN_DEFAULT_PASSWORD")
-            ?? "Admin@SSEuropa2026!";
+        var configuredEmail = (configuration["Seed:SuperAdminEmail"]
+            ?? configuration["SUPERADMIN_EMAIL"]
+            ?? Environment.GetEnvironmentVariable("SUPERADMIN_EMAIL"))?.Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(configuredEmail)) configuredEmail = null;
 
-        var mainAdmin = await db.Users.Find(u => u.Email == "admin@sseuropa.com").FirstOrDefaultAsync(ct);
+        Domain.Entities.User? mainAdmin = null;
+        if (configuredEmail is not null)
+            mainAdmin = await db.Users.Find(u => u.Email == configuredEmail).FirstOrDefaultAsync(ct);
+
+        mainAdmin ??= (await db.Users
+                .Find(u => u.IsProtectedSuperAdmin && !u.IsDeleted)
+                .ToListAsync(ct))
+            .OrderBy(u => u.CreatedAtUtc)
+            .FirstOrDefault();
+
+        mainAdmin ??= (await db.Users
+                .Find(u => u.Role == Domain.Enums.UserRole.SuperAdmin && !u.IsDeleted && u.Email != "superadmin@sseuropa.demo")
+                .ToListAsync(ct))
+            .OrderBy(u => u.CreatedAtUtc)
+            .FirstOrDefault();
+
         if (mainAdmin is null)
         {
+            var adminPassword = configuration["Seed:SuperAdminPassword"]
+                ?? configuration["SUPERADMIN_DEFAULT_PASSWORD"]
+                ?? Environment.GetEnvironmentVariable("SUPERADMIN_DEFAULT_PASSWORD")
+                ?? "Admin@SSEuropa2026!";
+            var email = configuredEmail ?? DefaultRootEmail;
             mainAdmin = new Domain.Entities.User
             {
                 Id = Guid.NewGuid(),
-                Email = "admin@sseuropa.com",
+                Email = email,
                 PasswordHash = hasher.Hash(adminPassword),
                 FirstName = "SS Europa",
                 LastName = "SuperAdmin",
@@ -107,20 +136,19 @@ public sealed class MongoDbInitializer(
                 IsDeleted = false
             };
             await db.Users.InsertOneAsync(mainAdmin, cancellationToken: ct);
-            logger.LogInformation("Root SuperAdmin 'admin@sseuropa.com' created successfully.");
+            logger.LogInformation("Root SuperAdmin '{Email}' created (the database had no Super Admin).", email);
         }
-        else
+        else if (mainAdmin.Role != Domain.Enums.UserRole.SuperAdmin || !mainAdmin.IsProtectedSuperAdmin || mainAdmin.IsDeleted
+                 || mainAdmin.Status != Domain.Enums.AccountStatus.Active)
         {
             mainAdmin.Role = Domain.Enums.UserRole.SuperAdmin;
             mainAdmin.IsProtectedSuperAdmin = true;
             mainAdmin.IsDeleted = false;
             mainAdmin.Status = Domain.Enums.AccountStatus.Active;
             await db.Users.ReplaceOneAsync(u => u.Id == mainAdmin.Id, mainAdmin, cancellationToken: ct);
+            logger.LogInformation("{Email} is the Super Admin.", mainAdmin.Email);
         }
 
-        // 2. There is exactly ONE Super Admin: admin@sseuropa.com.
-        //    Any other account holding the role is downgraded to Admin. The seeded demo
-        //    super admin (superadmin@sseuropa.demo, password in source) is also suspended.
         var otherSuperAdmins = await db.Users
             .Find(u => u.Id != mainAdmin.Id && (u.Role == Domain.Enums.UserRole.SuperAdmin || u.IsProtectedSuperAdmin))
             .ToListAsync(ct);
@@ -128,15 +156,24 @@ public sealed class MongoDbInitializer(
         {
             extra.Role = Domain.Enums.UserRole.Admin;
             extra.IsProtectedSuperAdmin = false;
+            // The seeded demo super admin (password in source) and an automatically created root account that
+            // was never used (it has the default password) are switched off, not left as working Admins.
+            var unusedAutoRoot = string.Equals(extra.Email, DefaultRootEmail, StringComparison.OrdinalIgnoreCase)
+                && extra.LastLoginAtUtc is null && extra.FirstName == "SS Europa" && extra.LastName == "SuperAdmin";
             if (string.Equals(extra.Email, "superadmin@sseuropa.demo", StringComparison.OrdinalIgnoreCase))
-            {
                 extra.Status = Domain.Enums.AccountStatus.Suspended;
+            if (unusedAutoRoot)
+            {
+                extra.IsDeleted = true;
+                extra.DeletedAtUtc = DateTime.UtcNow;
+                extra.Status = Domain.Enums.AccountStatus.Disabled;
             }
             await db.Users.ReplaceOneAsync(u => u.Id == extra.Id, extra, cancellationToken: ct);
             logger.LogWarning(
-                "Removed Super Admin role from {Email} (now Admin{Suspended}). admin@sseuropa.com is the only Super Admin.",
+                "Removed Super Admin role from {Email} ({What}). {Main} is the only Super Admin.",
                 extra.Email,
-                extra.Status == Domain.Enums.AccountStatus.Suspended ? ", suspended" : string.Empty);
+                unusedAutoRoot ? "unused automatic account, removed" : extra.Status == Domain.Enums.AccountStatus.Suspended ? "now Admin, suspended" : "now Admin",
+                mainAdmin.Email);
         }
     }
 
