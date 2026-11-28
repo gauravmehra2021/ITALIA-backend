@@ -65,6 +65,11 @@ builder.Services.AddSwaggerGen(options =>
 });
 
 builder.Services.AddApplication();
+// The demo code 123456 is accepted only when Auth:AllowDemoOtp is true (appsettings.Development.json). Never live.
+builder.Services.AddSingleton(new SSeuropa.Application.Common.AuthOptions
+{
+    AllowDemoOtp = builder.Configuration.GetValue<bool>("Auth:AllowDemoOtp")
+});
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddHealthChecks();
 

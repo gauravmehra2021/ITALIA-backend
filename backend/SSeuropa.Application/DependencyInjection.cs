@@ -24,6 +24,7 @@ public static class DependencyInjection
         services.AddScoped<CommunicationService>();
         services.AddScoped<DashboardService>();
         services.AddScoped<TeamService>();
+        services.AddScoped<AccountService>();
         services.AddScoped<EnquiryService>();
         services.AddScoped<CourseAccessService>();
         services.AddScoped<StudentService>();

@@ -48,3 +48,15 @@ public record UserDto(
 public record ForgotPasswordRequest(string Email);
 
 public record ResetPasswordRequest(string ChallengeId, string Code, string NewPassword);
+
+// ── My profile (signed-in person, own account) ──────────────────────────────
+
+public record UpdateProfileRequest(string FirstName, string? LastName, string? PhoneNumber);
+
+public record ChangeOwnPasswordRequest(string CurrentPassword, string NewPassword);
+
+public record RequestEmailChangeRequest(string NewEmail, string CurrentPassword);
+
+public record ConfirmEmailChangeRequest(Guid ChallengeId, string Code);
+
+public record EmailChangeChallengeDto(Guid ChallengeId, string NewEmail, DateTime ExpiresAtUtc);

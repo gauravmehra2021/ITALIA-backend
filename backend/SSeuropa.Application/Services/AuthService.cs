@@ -16,6 +16,7 @@ public class AuthService
     private readonly IOtpService _otpService;
     private readonly IAuditLogRepository _audit;
     private readonly IEmailService? _emailService;
+    private readonly Common.AuthOptions _options;
 
     public AuthService(
         IUserRepository users,
@@ -25,7 +26,8 @@ public class AuthService
         IPasswordHasher hasher,
         IOtpService otpService,
         IAuditLogRepository audit,
-        IEmailService? emailService = null)
+        IEmailService? emailService = null,
+        Common.AuthOptions? options = null)
     {
         _users = users;
         _sessions = sessions;
@@ -35,6 +37,7 @@ public class AuthService
         _otpService = otpService;
         _audit = audit;
         _emailService = emailService;
+        _options = options ?? new Common.AuthOptions();
     }
 
     public async Task<UserDto> RegisterAsync(RegisterRequest request, CancellationToken ct = default)
@@ -164,7 +167,7 @@ public class AuthService
         if (challenge.IsUsed || challenge.ExpiresAtUtc < DateTime.UtcNow)
             throw new ValidationDomainException("OTP has expired or already been used.");
 
-        if (!string.Equals(challenge.Code, code.Trim(), StringComparison.Ordinal) && !string.Equals("123456", code.Trim(), StringComparison.Ordinal))
+        if (!string.Equals(challenge.Code, code.Trim(), StringComparison.Ordinal) && !IsDemoCode(code))
             throw new ValidationDomainException("Invalid OTP code.");
 
         challenge.IsUsed = true;
@@ -283,7 +286,7 @@ public class AuthService
         if (challenge.IsUsed || challenge.ExpiresAtUtc < DateTime.UtcNow)
             throw new ValidationDomainException("Verification code has expired or already been used.");
 
-        if (!string.Equals(challenge.Code, code.Trim(), StringComparison.Ordinal) && !string.Equals("123456", code.Trim(), StringComparison.Ordinal))
+        if (!string.Equals(challenge.Code, code.Trim(), StringComparison.Ordinal) && !IsDemoCode(code))
             throw new ValidationDomainException("Invalid verification code.");
 
         challenge.IsUsed = true;
@@ -491,6 +494,10 @@ public class AuthService
         IsPanelRole(user.Role) ? Common.TeamPermissions.EffectiveMap(user) : null,
         user.Role != UserRole.SuperAdmin && IsPanelRole(user.Role) && user.Permissions is not null);
 
+
+    /// <summary>The demo code works only where Auth:AllowDemoOtp is on (local development and tests), never live.</summary>
+    private bool IsDemoCode(string code) =>
+        _options.AllowDemoOtp && string.Equals(Common.AuthOptions.DemoCode, code.Trim(), StringComparison.Ordinal);
     private static bool IsPanelRole(UserRole role) =>
         role is UserRole.SuperAdmin or UserRole.Admin or UserRole.Staff or UserRole.Mentor;
 }

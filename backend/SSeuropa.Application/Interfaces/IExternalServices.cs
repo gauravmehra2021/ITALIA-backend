@@ -56,6 +56,10 @@ public interface IEmailService
     Task SendAssignmentFeedbackAsync(string toEmail, string studentName, string assignmentTitle, int marks, string? feedback, CancellationToken ct = default);
     /// <summary>Login details for a student account created by the team, or a password reset done by the team.</summary>
     Task SendStudentWelcomeAsync(string toEmail, string studentName, string temporaryPassword, string? batchName, bool isReset, CancellationToken ct = default);
+    /// <summary>Code that confirms a new login email (sent to the NEW address).</summary>
+    Task SendEmailChangeCodeAsync(string toEmail, string name, string code, CancellationToken ct = default);
+    /// <summary>Security notice about the account (password or login email changed).</summary>
+    Task SendAccountNoticeAsync(string toEmail, string name, string subject, string message, CancellationToken ct = default);
 }
 
 

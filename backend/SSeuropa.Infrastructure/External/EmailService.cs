@@ -38,6 +38,35 @@ https://sseuropa.com";
         await SendEmailAsync(toEmail, subject, body, ct);
     }
 
+    public async Task SendEmailChangeCodeAsync(string toEmail, string name, string code, CancellationToken ct = default)
+    {
+        var subject = "SS Europa – Confirm your new login email";
+        var body = $@"Hello {name},
+
+You asked to use this address as your SS Europa login email.
+
+Your 6-digit confirmation code is: {code}
+
+The code expires in 10 minutes. If you did not ask for this, you can ignore this email — nothing changes.
+
+SS Europa Security Team";
+
+        await SendEmailAsync(toEmail, subject, body, ct);
+    }
+
+    public async Task SendAccountNoticeAsync(string toEmail, string name, string subject, string message, CancellationToken ct = default)
+    {
+        var body = $@"Hello {name},
+
+{message}
+
+If this was you, no action is needed. If it was NOT you, contact the SS Europa Super Admin straight away.
+
+SS Europa Security Team";
+
+        await SendEmailAsync(toEmail, $"SS Europa – {subject}", body, ct);
+    }
+
     public async Task SendPasswordResetCodeAsync(string toEmail, string code, CancellationToken ct = default)
     {
         var subject = "SS Europa – Password Reset Verification Code";

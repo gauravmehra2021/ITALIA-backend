@@ -52,7 +52,9 @@ public sealed class TeamAccessFilter(TeamAccessCache cache, IUserRepository user
         if (context.ActionDescriptor.EndpointMetadata.OfType<IAllowAnonymous>().Any()) return;
 
         var roleValue = principal.FindFirstValue(ClaimTypes.Role) ?? principal.FindFirstValue("role");
-        if (!Enum.TryParse<UserRole>(roleValue, out var tokenRole) || !TeamPermissions.TeamRoles.Contains(tokenRole)) return;
+        // The Super Admin gets the same account checks (still active, not signed out after a password / email change);
+        // module permissions below only apply to Admin, Staff and Teacher.
+        if (!Enum.TryParse<UserRole>(roleValue, out var tokenRole) || !(TeamPermissions.TeamRoles.Contains(tokenRole) || tokenRole == UserRole.SuperAdmin)) return;
 
         var idValue = principal.FindFirstValue(ClaimTypes.NameIdentifier) ?? principal.FindFirstValue(JwtRegisteredClaimNames.Sub);
         if (!Guid.TryParse(idValue, out var userId)) return;
@@ -70,9 +72,11 @@ public sealed class TeamAccessFilter(TeamAccessCache cache, IUserRepository user
         }
         if (user.AccessRevokedAtUtc is { } revokedAt && IssuedAt(principal) is { } issuedAt && issuedAt < revokedAt)
         {
-            context.Result = Fail(StatusCodes.Status401Unauthorized, "You were signed out by the Super Admin. Please sign in again.");
+            context.Result = Fail(StatusCodes.Status401Unauthorized, "You were signed out (password, email or access changed). Please sign in again.");
             return;
         }
+
+        if (tokenRole == UserRole.SuperAdmin) return; // the Super Admin can open everything
 
         // Services read this through ICurrentUserService.ModuleAccess (e.g. a Teacher with full Students access sees every student).
         context.HttpContext.Items[TeamAccessItems.Key] =
