@@ -91,3 +91,27 @@ public class UpdateEnquiryStatusRequestValidator : AbstractValidator<UpdateEnqui
         RuleFor(x => x.StaffNotes).MaximumLength(2000);
     }
 }
+
+public class SendAnnouncementRequestValidator : AbstractValidator<SendAnnouncementRequest>
+{
+    public SendAnnouncementRequestValidator()
+    {
+        RuleFor(x => x.Title).NotEmpty().WithMessage("Give the notification a title.")
+            .MaximumLength(Services.NotificationService.TitleMaxLength);
+        RuleFor(x => x.Message).NotEmpty().WithMessage("Write a message.")
+            .MaximumLength(Services.NotificationService.MessageMaxLength);
+        RuleFor(x => x.Audience).IsInEnum();
+        RuleFor(x => x.Type).IsInEnum();
+        RuleFor(x => x.StudentIds).NotEmpty().WithMessage("Choose at least one student.")
+            .When(x => x.Audience == Domain.Enums.NotificationAudience.Students);
+        RuleFor(x => x.StudentIds!.Count).LessThanOrEqualTo(Services.AnnouncementService.MaxSelectedStudents)
+            .When(x => x.StudentIds is not null);
+        RuleFor(x => x.CourseId).NotEmpty().WithMessage("Choose a course.")
+            .When(x => x.Audience == Domain.Enums.NotificationAudience.Course);
+        RuleFor(x => x.BatchId).NotEmpty().WithMessage("Choose a batch.")
+            .When(x => x.Audience == Domain.Enums.NotificationAudience.Batch);
+        RuleFor(x => x.TargetRole).NotNull().IsInEnum().WithMessage("Choose who should receive it.")
+            .When(x => x.Audience == Domain.Enums.NotificationAudience.Role);
+        RuleFor(x => x.ClientRequestId).MaximumLength(100);
+    }
+}

@@ -32,6 +32,10 @@ public static class DependencyInjection
 
         RegisterPersistence(services, configuration, hasher);
 
+        // Scheduled assignment deadline reminders (see the class for settings).
+        services.AddSingleton<Background.AssignmentDeadlineReminderService>();
+        services.AddHostedService(sp => sp.GetRequiredService<Background.AssignmentDeadlineReminderService>());
+
         var key = configuration["Jwt:Key"] ?? "SSEuropa-Demo-Signing-Key-At-Least-32-Chars!";
         services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddJwtBearer(options =>
@@ -107,6 +111,7 @@ public static class DependencyInjection
             services.AddScoped<ICertificateRepository, MongoCertificateRepository>();
             services.AddScoped<INotificationRepository, MongoNotificationRepository>();
             services.AddScoped<IAnnouncementRepository, MongoAnnouncementRepository>();
+            services.AddScoped<INotificationBroadcastRepository, MongoNotificationBroadcastRepository>();
             services.AddScoped<ISupportTicketRepository, MongoSupportTicketRepository>();
             services.AddScoped<IAuditLogRepository, MongoAuditLogRepository>();
             services.AddScoped<IAiSessionRepository, MongoAiSessionRepository>();
@@ -138,6 +143,7 @@ public static class DependencyInjection
             services.AddScoped<ICertificateRepository, InMemoryCertificateRepository>();
             services.AddScoped<INotificationRepository, InMemoryNotificationRepository>();
             services.AddScoped<IAnnouncementRepository, InMemoryAnnouncementRepository>();
+            services.AddScoped<INotificationBroadcastRepository, InMemoryNotificationBroadcastRepository>();
             services.AddScoped<ISupportTicketRepository, InMemorySupportTicketRepository>();
             services.AddScoped<IAuditLogRepository, InMemoryAuditLogRepository>();
             services.AddScoped<IAiSessionRepository, InMemoryAiSessionRepository>();

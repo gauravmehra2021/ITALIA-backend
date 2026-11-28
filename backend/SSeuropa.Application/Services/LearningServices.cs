@@ -178,13 +178,16 @@ public class MaterialService
     private readonly IEnrollmentRepository _enrollments;
     private readonly IStorageService _storage;
     private readonly ICurrentUserService _current;
+    private readonly NotificationEvents? _events;
 
     public MaterialService(
         IMaterialRepository materials,
         IEnrollmentRepository enrollments,
         IStorageService storage,
-        ICurrentUserService current)
+        ICurrentUserService current,
+        NotificationEvents? events = null)
     {
+        _events = events;
         _materials = materials;
         _enrollments = enrollments;
         _storage = storage;
@@ -232,6 +235,7 @@ public class MaterialService
             IsProtected = true
         };
         await _materials.AddAsync(material, ct);
+        if (_events is not null) await _events.MaterialAddedAsync(material, ct);
         var url = material.VideoUrl ?? material.AudioUrl ?? material.PdfUrl ?? await _storage.GetProtectedAccessUrlAsync(material.StorageKey, TimeSpan.FromMinutes(15), ct);
         return new MaterialDto(
             material.Id, material.CourseId, material.Title, material.Description, material.Type, material.IsProtected, material.SortOrder, url,
@@ -416,6 +420,7 @@ public class AssignmentService
     private readonly IUserRepository _users;
     private readonly IEmailService _emailService;
     private readonly ICurrentUserService _current;
+    private readonly NotificationEvents? _events;
 
     public AssignmentService(
         IAssignmentRepository assignments,
@@ -423,8 +428,10 @@ public class AssignmentService
         IEnrollmentRepository enrollments,
         IUserRepository users,
         IEmailService emailService,
-        ICurrentUserService current)
+        ICurrentUserService current,
+        NotificationEvents? events = null)
     {
+        _events = events;
         _assignments = assignments;
         _courses = courses;
         _enrollments = enrollments;
@@ -465,6 +472,7 @@ public class AssignmentService
         };
 
         await _assignments.AddAsync(assignment, ct);
+        if (_events is not null) await _events.AssignmentPublishedAsync(assignment, ct);
         return Map(assignment);
     }
 
@@ -544,6 +552,9 @@ public class AssignmentService
         submission.Status = "Graded";
 
         await _assignments.UpdateSubmissionAsync(submission, ct);
+
+        if (_events is not null && assignment is not null)
+            await _events.AssignmentGradedAsync(assignment, submission, ct);
 
         // Notify student via email
         if (!string.IsNullOrWhiteSpace(submission.StudentEmail) && assignment is not null)

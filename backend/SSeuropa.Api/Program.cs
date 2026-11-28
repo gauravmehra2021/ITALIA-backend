@@ -119,6 +119,38 @@ builder.Services.Configure<ForwardedHeadersOptions>(o =>
 
 builder.Services.AddSingleton<SSeuropa.Api.Storage.ProtectedDocuments>();
 
+// ── Live notifications (SignalR) ────────────────────────────────────────────
+// Notifications are saved first (NotificationService), then pushed to the recipient's open apps here.
+builder.Services.AddSignalR(o =>
+    {
+        o.EnableDetailedErrors = builder.Environment.IsDevelopment();
+        o.KeepAliveInterval = TimeSpan.FromSeconds(15);
+        o.ClientTimeoutInterval = TimeSpan.FromSeconds(40);
+        o.MaximumReceiveMessageSize = 32 * 1024; // clients only send tiny requests
+    })
+    .AddJsonProtocol(o => o.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+builder.Services.AddSingleton<SSeuropa.Application.Interfaces.INotificationChannel, SSeuropa.Api.Realtime.SignalRNotificationChannel>();
+
+// Browsers can't send an Authorization header on WebSocket / Server-Sent Events connections, so on the hub
+// path only the normal access token may also come as ?access_token=… (same token, same validation).
+builder.Services.PostConfigure<Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerOptions>(
+    Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerDefaults.AuthenticationScheme, options =>
+    {
+        options.Events ??= new Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerEvents();
+        var previous = options.Events.OnMessageReceived;
+        options.Events.OnMessageReceived = async context =>
+        {
+            await previous(context);
+            if (string.IsNullOrEmpty(context.Token)
+                && context.HttpContext.Request.Path.StartsWithSegments(SSeuropa.Api.Realtime.NotificationsHub.Path)
+                && context.Request.Query.TryGetValue("access_token", out var token)
+                && !string.IsNullOrEmpty(token))
+            {
+                context.Token = token.ToString();
+            }
+        };
+    });
+
 var app = builder.Build();
 
 app.UseForwardedHeaders();
@@ -172,6 +204,14 @@ app.UseStaticFiles(new StaticFileOptions
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
+app.MapHub<SSeuropa.Api.Realtime.NotificationsHub>(SSeuropa.Api.Realtime.NotificationsHub.Path, o =>
+{
+    // The connection ends when the access token expires; the apps reconnect with a fresh token.
+    o.CloseOnAuthenticationExpiration = true;
+    o.Transports = Microsoft.AspNetCore.Http.Connections.HttpTransportType.WebSockets
+                   | Microsoft.AspNetCore.Http.Connections.HttpTransportType.ServerSentEvents
+                   | Microsoft.AspNetCore.Http.Connections.HttpTransportType.LongPolling;
+});
 app.MapHealthChecks("/health");
 
 app.Run();

@@ -631,44 +631,70 @@ public class MobileV1Controller(
     // Notifications
     // ==========================================
 
+    /// <summary>
+    /// My notifications, newest first. Without <paramref name="page"/>: the latest 50 (as before).
+    /// With it: that page of the full history (pageSize 1–100).
+    /// </summary>
     [HttpGet("students/me/notifications")]
     [Authorize]
-    public async Task<ActionResult<IReadOnlyList<MobileNotificationDto>>> GetNotifications(CancellationToken ct)
+    public async Task<ActionResult<IReadOnlyList<MobileNotificationDto>>> GetNotifications(
+        [FromServices] NotificationService notifications, [FromQuery] int? page, [FromQuery] int pageSize = 20, CancellationToken ct = default)
     {
-        var notifs = await commsService.GetNotificationsAsync(ct);
-        var result = notifs.Select(n =>
-        {
-            var cat = n.Type switch
-            {
-                NotificationType.Class => "class",
-                NotificationType.Test => "test",
-                NotificationType.Security => "security",
-                _ => "announcement"
-            };
-
-            return new MobileNotificationDto(
-                Id: n.Id.ToString(),
-                Category: cat,
-                Title: n.Title,
-                Message: n.Message,
-                CreatedAt: n.CreatedAtUtc.ToString("o"),
-                Read: n.IsRead
-            );
-        }).ToList();
-
-        return Ok(result);
+        IReadOnlyList<NotificationDto> items = page is { } p
+            ? (await notifications.GetPageAsync(p, pageSize, unreadOnly: false, ct)).Items
+            : await commsService.GetNotificationsAsync(ct);
+        return Ok(items.Select(ToMobile).ToList());
     }
+
+    [HttpGet("students/me/notifications/unread-count")]
+    [Authorize]
+    public async Task<ActionResult<UnreadCountDto>> GetUnreadNotificationCount([FromServices] NotificationService notifications, CancellationToken ct)
+        => Ok(new UnreadCountDto(await notifications.GetUnreadCountAsync(ct)));
 
     [HttpPost("students/me/notifications/{notificationId}/read")]
     [Authorize]
     public async Task<IActionResult> MarkNotificationRead([FromRoute] string notificationId, CancellationToken ct)
     {
-        if (Guid.TryParse(notificationId, out var id))
-        {
-            await commsService.MarkNotificationReadAsync(id, ct);
-        }
+        if (!Guid.TryParse(notificationId, out var id)) return NotFound();
+        await commsService.MarkNotificationReadAsync(id, ct);
         return NoContent();
     }
+
+    [HttpPost("students/me/notifications/read-all")]
+    [Authorize]
+    public async Task<ActionResult<UnreadCountDto>> MarkAllNotificationsRead([FromServices] NotificationService notifications, CancellationToken ct)
+        => Ok(new UnreadCountDto((await notifications.MarkAllReadAsync(ct)).UnreadCount));
+
+    [HttpDelete("students/me/notifications/{notificationId}")]
+    [Authorize]
+    public async Task<IActionResult> DeleteNotification([FromRoute] string notificationId, [FromServices] NotificationService notifications, CancellationToken ct)
+    {
+        if (!Guid.TryParse(notificationId, out var id)) return NotFound();
+        await notifications.DeleteAsync(id, ct);
+        return NoContent();
+    }
+
+    /// <summary>
+    /// Category keeps the four values older app versions know (class / test / announcement / security);
+    /// <see cref="MobileNotificationDto.Kind"/> carries the exact type for newer versions.
+    /// </summary>
+    private static MobileNotificationDto ToMobile(NotificationDto n) => new(
+        Id: n.Id.ToString(),
+        Category: n.Type switch
+        {
+            NotificationType.Class => "class",
+            NotificationType.Test or NotificationType.Assignment => "test",
+            NotificationType.Security => "security",
+            _ => "announcement"
+        },
+        Title: n.Title,
+        Message: n.Message,
+        CreatedAt: n.CreatedAtUtc.ToString("o"),
+        Read: n.IsRead,
+        Kind: n.Type.ToString().ToLowerInvariant(),
+        RelatedEntityType: n.RelatedEntityType,
+        RelatedEntityId: n.RelatedEntityId?.ToString(),
+        CourseId: n.CourseId?.ToString());
 
     // ==========================================
     // Helper

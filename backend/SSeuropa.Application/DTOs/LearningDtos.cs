@@ -77,7 +77,11 @@ public record UpdateCourseRequest(
     int DisplayOrder = 0,
     string? CefrLevel = null,
     string? Category = null,
-    bool? OpenToAll = null);
+    bool? OpenToAll = null,
+    // Tell the course's students about this change (published courses only).
+    bool NotifyStudents = false,
+    // Optional message for that notification, e.g. "New speaking practice added to Chapter 3".
+    string? UpdateNote = null);
 
 public record ClassSessionDto(
     Guid Id,
@@ -220,8 +224,6 @@ public record CertificateDto(
     string CertificateCode,
     DateTime IssuedAtUtc,
     string QrVerificationToken);
-
-public record NotificationDto(Guid Id, Guid? UserId, string Title, string Message, NotificationType Type, bool IsRead, DateTime CreatedAtUtc);
 
 public record SendNotificationRequest(
     string Title,

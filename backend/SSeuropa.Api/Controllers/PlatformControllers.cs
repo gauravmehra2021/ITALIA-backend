@@ -71,30 +71,7 @@ public class AiController(AiService service, IValidator<AiRequest> validator) : 
         => Ok(ApiResponse<IReadOnlyList<AiResponseDto>>.Ok(await service.GetHistoryAsync(ct)));
 }
 
-[ApiController]
-[Authorize]
-[Route("api/notifications")]
-public class NotificationsController(CommunicationService service) : ControllerBase
-{
-    [HttpGet]
-    public async Task<ActionResult<ApiResponse<IReadOnlyList<NotificationDto>>>> Get(CancellationToken ct)
-        => Ok(ApiResponse<IReadOnlyList<NotificationDto>>.Ok(await service.GetNotificationsAsync(ct)));
-
-    [HttpPost("{id:guid}/read")]
-    public async Task<ActionResult<ApiResponse<object>>> Read(Guid id, CancellationToken ct)
-    {
-        await service.MarkNotificationReadAsync(id, ct);
-        return Ok(ApiResponse<object>.Ok(new { }));
-    }
-
-    [HttpPost("send")]
-    [TeamModule(TeamPermissions.Notifications)]
-    public async Task<ActionResult<ApiResponse<SendNotificationResultDto>>> Send(SendNotificationRequest request, CancellationToken ct)
-    {
-        var result = await service.SendNotificationAsync(request, ct);
-        return Ok(ApiResponse<SendNotificationResultDto>.Ok(result, $"Notification dispatched to {result.SentCount} recipients ({result.TargetDescription})."));
-    }
-}
+// Notifications: see NotificationsController.cs.
 
 [ApiController]
 [Route("api/announcements")]

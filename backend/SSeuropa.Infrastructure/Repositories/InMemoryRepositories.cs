@@ -299,22 +299,154 @@ public class InMemoryCertificateRepository(InMemoryStore store) : ICertificateRe
     }
 }
 
+/// <summary>Same rules as the MongoDB repository (own notifications only, deleted ones hidden, one copy per DedupKey).</summary>
 public class InMemoryNotificationRepository(InMemoryStore store) : INotificationRepository
 {
-    public Task<IReadOnlyList<Notification>> GetByUserAsync(Guid userId, CancellationToken ct = default) =>
-        Task.FromResult<IReadOnlyList<Notification>>(store.Notifications.Where(n => n.UserId == userId || n.UserId is null).OrderByDescending(n => n.CreatedAtUtc).ToList());
+    // The store's lists are shared by all requests and the reminder job.
+    private static readonly object Gate = new();
+
+    private IEnumerable<Notification> Mine(Guid userId) =>
+        store.Notifications.Where(n => n.UserId == userId && !n.IsDeleted);
+
+    private T Locked<T>(Func<T> work)
+    {
+        lock (Gate) return work();
+    }
+
+    public Task<IReadOnlyList<Notification>> GetByUserAsync(Guid userId, int limit = 200, CancellationToken ct = default) =>
+        Task.FromResult(Locked<IReadOnlyList<Notification>>(() =>
+            Mine(userId).OrderByDescending(n => n.CreatedAtUtc).Take(Math.Clamp(limit, 1, 500)).ToList()));
+
+    public Task<(IReadOnlyList<Notification> Items, int Total)> GetPageAsync(Guid userId, bool unreadOnly, int skip, int take, CancellationToken ct = default) =>
+        Task.FromResult(Locked<(IReadOnlyList<Notification>, int)>(() =>
+        {
+            var all = Mine(userId).Where(n => !unreadOnly || !n.IsRead).OrderByDescending(n => n.CreatedAtUtc).ToList();
+            return (all.Skip(Math.Max(skip, 0)).Take(Math.Clamp(take, 1, 100)).ToList(), all.Count);
+        }));
+
+    public Task<int> CountUnreadAsync(Guid userId, CancellationToken ct = default) =>
+        Task.FromResult(Locked(() => Mine(userId).Count(n => !n.IsRead)));
+
+    public Task<Notification?> GetForUserAsync(Guid id, Guid userId, CancellationToken ct = default) =>
+        Task.FromResult(Locked(() => Mine(userId).FirstOrDefault(n => n.Id == id)));
 
     public Task<Notification> AddAsync(Notification notification, CancellationToken ct = default)
     {
-        store.Notifications.Add(notification);
+        lock (Gate) store.Notifications.Add(notification);
         return Task.FromResult(notification);
     }
 
-    public Task MarkReadAsync(Guid id, CancellationToken ct = default)
+    public Task<IReadOnlyList<Notification>> AddManyAsync(IReadOnlyList<Notification> notifications, CancellationToken ct = default) =>
+        Task.FromResult(Locked<IReadOnlyList<Notification>>(() =>
+        {
+            var saved = new List<Notification>();
+            foreach (var n in notifications)
+            {
+                if (n.DedupKey is not null && store.Notifications.Any(x => x.UserId == n.UserId && x.DedupKey == n.DedupKey)) continue;
+                store.Notifications.Add(n);
+                saved.Add(n);
+            }
+            return saved;
+        }));
+
+    public Task<IReadOnlySet<Guid>> GetUsersWithDedupKeyAsync(string dedupKey, IReadOnlyCollection<Guid> userIds, CancellationToken ct = default) =>
+        Task.FromResult(Locked<IReadOnlySet<Guid>>(() =>
+        {
+            var wanted = userIds.ToHashSet();
+            return store.Notifications
+                .Where(n => n.DedupKey == dedupKey && n.UserId is { } id && wanted.Contains(id))
+                .Select(n => n.UserId!.Value)
+                .ToHashSet();
+        }));
+
+    public Task<bool> MarkReadAsync(Guid id, Guid userId, CancellationToken ct = default) =>
+        Task.FromResult(Locked(() =>
+        {
+            var n = Mine(userId).FirstOrDefault(x => x.Id == id && !x.IsRead);
+            if (n is null) return false;
+            n.IsRead = true;
+            n.ReadAtUtc = n.UpdatedAtUtc = DateTime.UtcNow;
+            return true;
+        }));
+
+    public Task<int> MarkAllReadAsync(Guid userId, CancellationToken ct = default) =>
+        Task.FromResult(Locked(() =>
+        {
+            var now = DateTime.UtcNow;
+            var unread = Mine(userId).Where(n => !n.IsRead).ToList();
+            foreach (var n in unread)
+            {
+                n.IsRead = true;
+                n.ReadAtUtc = n.UpdatedAtUtc = now;
+            }
+            return unread.Count;
+        }));
+
+    public Task<bool> DeleteAsync(Guid id, Guid userId, CancellationToken ct = default) =>
+        Task.FromResult(Locked(() =>
+        {
+            var n = Mine(userId).FirstOrDefault(x => x.Id == id);
+            if (n is null) return false;
+            n.IsDeleted = true;
+            n.DeletedAtUtc = DateTime.UtcNow;
+            return true;
+        }));
+
+    public Task<int> DeleteReadAsync(Guid userId, CancellationToken ct = default) =>
+        Task.FromResult(Locked(() =>
+        {
+            var read = Mine(userId).Where(n => n.IsRead).ToList();
+            foreach (var n in read)
+            {
+                n.IsDeleted = true;
+                n.DeletedAtUtc = DateTime.UtcNow;
+            }
+            return read.Count;
+        }));
+
+    public Task<IReadOnlyDictionary<Guid, (int Delivered, int Read)>> GetBroadcastStatsAsync(IReadOnlyCollection<Guid> broadcastIds, CancellationToken ct = default) =>
+        Task.FromResult(Locked<IReadOnlyDictionary<Guid, (int, int)>>(() =>
+        {
+            var wanted = broadcastIds.ToHashSet();
+            return store.Notifications
+                .Where(n => n.BroadcastId is { } b && wanted.Contains(b))
+                .GroupBy(n => n.BroadcastId!.Value)
+                .ToDictionary(g => g.Key, g => (g.Count(), g.Count(n => n.IsRead)));
+        }));
+}
+
+public class InMemoryNotificationBroadcastRepository(InMemoryStore store) : INotificationBroadcastRepository
+{
+    private static readonly object Gate = new();
+
+    public Task<NotificationBroadcast> AddAsync(NotificationBroadcast broadcast, CancellationToken ct = default)
     {
-        var n = store.Notifications.FirstOrDefault(x => x.Id == id);
-        if (n is not null) n.IsRead = true;
+        lock (Gate) store.NotificationBroadcasts.Add(broadcast);
+        return Task.FromResult(broadcast);
+    }
+
+    public Task UpdateAsync(NotificationBroadcast broadcast, CancellationToken ct = default)
+    {
+        broadcast.UpdatedAtUtc = DateTime.UtcNow;
         return Task.CompletedTask;
+    }
+
+    public Task<NotificationBroadcast?> GetByClientRequestIdAsync(Guid senderUserId, string clientRequestId, CancellationToken ct = default)
+    {
+        lock (Gate)
+            return Task.FromResult(store.NotificationBroadcasts.FirstOrDefault(b => b.SenderUserId == senderUserId && b.ClientRequestId == clientRequestId));
+    }
+
+    public Task<(IReadOnlyList<NotificationBroadcast> Items, int Total)> GetPageAsync(Guid? senderUserId, int skip, int take, CancellationToken ct = default)
+    {
+        lock (Gate)
+        {
+            var all = store.NotificationBroadcasts
+                .Where(b => !b.IsDeleted && (senderUserId is null || b.SenderUserId == senderUserId))
+                .OrderByDescending(b => b.CreatedAtUtc)
+                .ToList();
+            return Task.FromResult<(IReadOnlyList<NotificationBroadcast>, int)>((all.Skip(Math.Max(skip, 0)).Take(Math.Clamp(take, 1, 100)).ToList(), all.Count));
+        }
     }
 }
 
@@ -425,6 +557,10 @@ public class InMemoryAssignmentRepository(InMemoryStore store) : IAssignmentRepo
     public Task<IReadOnlyList<Assignment>> GetByCourseAsync(Guid courseId, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<Assignment>>(
             store.Assignments.Where(a => a.CourseId == courseId && !a.IsDeleted && a.IsActive).ToList());
+
+    public Task<IReadOnlyList<Assignment>> GetActiveDueBetweenAsync(DateTime fromUtc, DateTime toUtc, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<Assignment>>(
+            store.Assignments.Where(a => !a.IsDeleted && a.IsActive && a.DueDateUtc >= fromUtc && a.DueDateUtc < toUtc).ToList());
 
     public Task<Assignment> AddAsync(Assignment assignment, CancellationToken ct = default)
     {

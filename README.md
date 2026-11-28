@@ -91,7 +91,7 @@ Use **Demo as …** buttons on the login page for the labelled demonstration aut
 
 ## Architecture notes
 
-See [docs/architecture-summary.md](docs/architecture-summary.md) and [docs/api-documentation.md](docs/api-documentation.md).
+See [docs/architecture-summary.md](docs/architecture-summary.md), [docs/api-documentation.md](docs/api-documentation.md) and [docs/notifications.md](docs/notifications.md) (real-time notifications: API, SignalR, nginx, deployment).
 
 ## Verification performed
 

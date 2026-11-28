@@ -22,6 +22,10 @@ public static class DependencyInjection
         services.AddScoped<CertificateService>();
         services.AddScoped<AiService>();
         services.AddScoped<CommunicationService>();
+        services.AddScoped<NotificationService>();
+        services.AddScoped<NotificationAudienceService>();
+        services.AddScoped<NotificationEvents>();
+        services.AddScoped<AnnouncementService>();
         services.AddScoped<DashboardService>();
         services.AddScoped<TeamService>();
         services.AddScoped<AccountService>();

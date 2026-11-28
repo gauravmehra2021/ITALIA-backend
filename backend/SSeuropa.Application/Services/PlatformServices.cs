@@ -228,6 +228,7 @@ public class CommunicationService
     private readonly IClassRepository _classes;
     private readonly IEnrollmentRepository _enrollments;
     private readonly ICourseRepository _courses;
+    private readonly NotificationService _notifier;
 
     public CommunicationService(
         INotificationRepository notifications,
@@ -238,8 +239,10 @@ public class CommunicationService
         ICurrentUserService current,
         IClassRepository classes,
         IEnrollmentRepository enrollments,
-        ICourseRepository courses)
+        ICourseRepository courses,
+        NotificationService notifier)
     {
+        _notifier = notifier;
         _notifications = notifications;
         _announcements = announcements;
         _tickets = tickets;
@@ -251,17 +254,13 @@ public class CommunicationService
         _courses = courses;
     }
 
-    public async Task<IReadOnlyList<NotificationDto>> GetNotificationsAsync(CancellationToken ct = default)
-    {
-        if (_current.UserId is null) throw new UnauthorizedAccessDomainException();
-        var items = await _notifications.GetByUserAsync(_current.UserId.Value, ct);
-        return items.Select(n => new NotificationDto(n.Id, n.UserId, n.Title, n.Message, n.Type, n.IsRead, n.CreatedAtUtc)).ToList();
-    }
+    /// <summary>The signed-in person's latest notifications (their own only).</summary>
+    public Task<IReadOnlyList<NotificationDto>> GetNotificationsAsync(CancellationToken ct = default) =>
+        _notifier.GetLatestAsync(ct);
 
-    public async Task MarkNotificationReadAsync(Guid id, CancellationToken ct = default)
-    {
-        await _notifications.MarkReadAsync(id, ct);
-    }
+    /// <summary>Marks one of the signed-in person's notifications read (someone else's: not found).</summary>
+    public async Task MarkNotificationReadAsync(Guid id, CancellationToken ct = default) =>
+        await _notifier.MarkReadAsync(id, ct);
 
     public async Task<SendNotificationResultDto> SendNotificationAsync(SendNotificationRequest request, CancellationToken ct = default)
     {
@@ -341,18 +340,12 @@ public class CommunicationService
             };
         }
 
-        foreach (var user in targetUsers)
-        {
-            await _notifications.AddAsync(new Notification
-            {
-                UserId = user.Id,
-                Title = request.Title.Trim(),
-                Message = request.Message.Trim(),
-                Type = request.Type,
-                IsRead = false,
-                CreatedAtUtc = DateTime.UtcNow
-            }, ct);
-        }
+        // Saved first, then delivered live (see NotificationService).
+        var sender = await _users.GetByIdAsync(_current.UserId.Value, ct);
+        await _notifier.SendAsync(new NotificationDraft(
+            request.Title.Trim(), request.Message.Trim(), request.Type,
+            SenderUserId: _current.UserId.Value, SenderName: sender?.FullName),
+            targetUsers.Where(u => !u.IsDeleted).Select(u => u.Id), ct);
 
         await _audit.AddAsync(new AuditLog
         {
@@ -387,18 +380,13 @@ public class CommunicationService
             throw new ValidationDomainException("This class was cancelled.");
         var body = $"Your live class '{session.Title}'{(course is null ? "" : $" ({course.Title})")} is starting now! Join here: {session.MeetingUrl}";
 
-        foreach (var student in targetStudents)
-        {
-            await _notifications.AddAsync(new Notification
-            {
-                UserId = student.Id,
-                Title = title,
-                Message = body,
-                Type = NotificationType.Class,
-                IsRead = false,
-                CreatedAtUtc = DateTime.UtcNow
-            }, ct);
-        }
+        var sender = await _users.GetByIdAsync(_current.UserId.Value, ct);
+        await _notifier.SendAsync(new NotificationDraft(
+            title, body, NotificationType.Class,
+            RelatedEntityType: NotificationEvents.ClassEntity, RelatedEntityId: session.Id,
+            CourseId: session.CourseId == Guid.Empty ? null : session.CourseId,
+            SenderUserId: _current.UserId.Value, SenderName: sender?.FullName),
+            targetStudents.Select(u => u.Id), ct);
 
         await _audit.AddAsync(new AuditLog
         {
@@ -546,7 +534,7 @@ public class DashboardService
         var attempts = await _assessments.GetAttemptsByUserAsync(userId, ct);
         var certs = await _certificates.GetByUserAsync(userId, ct);
         var progress = await _progress.GetByUserAsync(userId, ct);
-        var notes = await _notifications.GetByUserAsync(userId, ct);
+        var unread = await _notifications.CountUnreadAsync(userId, ct);
 
         return new DashboardStatsDto(
             enrollments.Count(e => e.Status == EnrollmentStatus.Active),
@@ -554,7 +542,7 @@ public class DashboardService
             attempts.Count,
             certs.Count,
             progress.Count == 0 ? 0 : Math.Round(progress.Average(p => p.CompletionPercent), 1),
-            notes.Count(n => !n.IsRead));
+            unread);
     }
 
     public async Task<AdminDashboardDto> GetAdminAsync(CancellationToken ct = default)
@@ -632,7 +620,7 @@ public class DashboardService
             throw new UnauthorizedAccessDomainException();
 
         var enquiries = await _enquiries.GetAllAsync(ct);
-        var notes = await _notifications.GetByUserAsync(_current.UserId.Value, ct);
+        var unread = await _notifications.CountUnreadAsync(_current.UserId.Value, ct);
 
         return new StaffDashboardDto(
             enquiries.Count,
@@ -640,7 +628,7 @@ public class DashboardService
             enquiries.Count(e => e.Status is EnquiryStatus.Contacted or EnquiryStatus.Qualified),
             enquiries.Count(e => e.Status is EnquiryStatus.Enrolled or EnquiryStatus.Paid),
             enquiries.Count(e => e.Status == EnquiryStatus.Closed),
-            notes.Count(n => !n.IsRead));
+            unread);
     }
 
     // Team accounts (create, edit, permissions, suspend, remove) live in TeamService.

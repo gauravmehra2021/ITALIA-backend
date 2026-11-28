@@ -331,13 +331,43 @@ public class MongoCertificateRepository(MongoDbContext db) : ICertificateReposit
     }
 }
 
+/// <summary>
+/// Every query is filtered by the recipient (UserId) and skips deleted rows; indexes on
+/// (UserId, IsDeleted, CreatedAtUtc) and (UserId, IsRead, IsDeleted) keep the bell and lists fast.
+/// A unique index on (UserId, DedupKey) makes sure the same event never reaches someone twice, even
+/// when two requests race.
+/// </summary>
 public class MongoNotificationRepository(MongoDbContext db) : INotificationRepository
 {
-    public async Task<IReadOnlyList<Notification>> GetByUserAsync(Guid userId, CancellationToken ct = default) =>
-        await db.Notifications
-            .Find(n => n.UserId == userId || n.UserId == null)
+    private static readonly FilterDefinitionBuilder<Notification> F = Builders<Notification>.Filter;
+
+    private static FilterDefinition<Notification> Mine(Guid userId) =>
+        F.Eq(n => n.UserId, userId) & F.Eq(n => n.IsDeleted, false);
+
+    public async Task<IReadOnlyList<Notification>> GetByUserAsync(Guid userId, int limit = 200, CancellationToken ct = default) =>
+        await db.Notifications.Find(Mine(userId))
             .SortByDescending(n => n.CreatedAtUtc)
+            .Limit(Math.Clamp(limit, 1, 500))
             .ToListAsync(ct);
+
+    public async Task<(IReadOnlyList<Notification> Items, int Total)> GetPageAsync(Guid userId, bool unreadOnly, int skip, int take, CancellationToken ct = default)
+    {
+        var filter = Mine(userId);
+        if (unreadOnly) filter &= F.Eq(n => n.IsRead, false);
+        var total = await db.Notifications.CountDocumentsAsync(filter, cancellationToken: ct);
+        var items = await db.Notifications.Find(filter)
+            .SortByDescending(n => n.CreatedAtUtc)
+            .Skip(Math.Max(skip, 0))
+            .Limit(Math.Clamp(take, 1, 100))
+            .ToListAsync(ct);
+        return (items, (int)total);
+    }
+
+    public async Task<int> CountUnreadAsync(Guid userId, CancellationToken ct = default) =>
+        (int)await db.Notifications.CountDocumentsAsync(Mine(userId) & F.Eq(n => n.IsRead, false), cancellationToken: ct);
+
+    public async Task<Notification?> GetForUserAsync(Guid id, Guid userId, CancellationToken ct = default) =>
+        await db.Notifications.Find(Mine(userId) & F.Eq(n => n.Id, id)).FirstOrDefaultAsync(ct);
 
     public async Task<Notification> AddAsync(Notification notification, CancellationToken ct = default)
     {
@@ -345,12 +375,112 @@ public class MongoNotificationRepository(MongoDbContext db) : INotificationRepos
         return notification;
     }
 
-    public Task MarkReadAsync(Guid id, CancellationToken ct = default)
+    public async Task<IReadOnlyList<Notification>> AddManyAsync(IReadOnlyList<Notification> notifications, CancellationToken ct = default)
     {
-        var update = Builders<Notification>.Update
-            .Set(n => n.IsRead, true)
-            .Set(n => n.UpdatedAtUtc, DateTime.UtcNow);
-        return db.Notifications.UpdateOneAsync(n => n.Id == id, update, cancellationToken: ct);
+        if (notifications.Count == 0) return [];
+        try
+        {
+            // Unordered: one duplicate (same person, same DedupKey) doesn't stop the others.
+            await db.Notifications.InsertManyAsync(notifications, new InsertManyOptions { IsOrdered = false }, ct);
+            return notifications;
+        }
+        catch (MongoBulkWriteException<Notification> ex) when (ex.WriteErrors.All(e => e.Category == ServerErrorCategory.DuplicateKey))
+        {
+            var skipped = ex.WriteErrors.Select(e => e.Index).ToHashSet();
+            return notifications.Where((_, i) => !skipped.Contains(i)).ToList();
+        }
+    }
+
+    public async Task<IReadOnlySet<Guid>> GetUsersWithDedupKeyAsync(string dedupKey, IReadOnlyCollection<Guid> userIds, CancellationToken ct = default)
+    {
+        if (userIds.Count == 0) return new HashSet<Guid>();
+        var ids = userIds.Select(id => (Guid?)id).ToList();
+        var found = await db.Notifications
+            .Find(F.Eq(n => n.DedupKey, dedupKey) & F.In(n => n.UserId, ids))
+            .Project(n => n.UserId)
+            .ToListAsync(ct);
+        return found.Where(id => id.HasValue).Select(id => id!.Value).ToHashSet();
+    }
+
+    public async Task<bool> MarkReadAsync(Guid id, Guid userId, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var result = await db.Notifications.UpdateOneAsync(
+            Mine(userId) & F.Eq(n => n.Id, id) & F.Eq(n => n.IsRead, false),
+            Builders<Notification>.Update.Set(n => n.IsRead, true).Set(n => n.ReadAtUtc, now).Set(n => n.UpdatedAtUtc, now),
+            cancellationToken: ct);
+        return result.ModifiedCount > 0;
+    }
+
+    public async Task<int> MarkAllReadAsync(Guid userId, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var result = await db.Notifications.UpdateManyAsync(
+            Mine(userId) & F.Eq(n => n.IsRead, false),
+            Builders<Notification>.Update.Set(n => n.IsRead, true).Set(n => n.ReadAtUtc, now).Set(n => n.UpdatedAtUtc, now),
+            cancellationToken: ct);
+        return (int)result.ModifiedCount;
+    }
+
+    public async Task<bool> DeleteAsync(Guid id, Guid userId, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var result = await db.Notifications.UpdateOneAsync(
+            Mine(userId) & F.Eq(n => n.Id, id),
+            Builders<Notification>.Update.Set(n => n.IsDeleted, true).Set(n => n.DeletedAtUtc, now),
+            cancellationToken: ct);
+        return result.ModifiedCount > 0;
+    }
+
+    public async Task<int> DeleteReadAsync(Guid userId, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var result = await db.Notifications.UpdateManyAsync(
+            Mine(userId) & F.Eq(n => n.IsRead, true),
+            Builders<Notification>.Update.Set(n => n.IsDeleted, true).Set(n => n.DeletedAtUtc, now),
+            cancellationToken: ct);
+        return (int)result.ModifiedCount;
+    }
+
+    public async Task<IReadOnlyDictionary<Guid, (int Delivered, int Read)>> GetBroadcastStatsAsync(IReadOnlyCollection<Guid> broadcastIds, CancellationToken ct = default)
+    {
+        if (broadcastIds.Count == 0) return new Dictionary<Guid, (int, int)>();
+        var ids = broadcastIds.Select(id => (Guid?)id).ToList();
+        var rows = await db.Notifications.Aggregate()
+            .Match(F.In(n => n.BroadcastId, ids))
+            .Group(n => n.BroadcastId, g => new { Id = g.Key, Delivered = g.Count(), Read = g.Sum(n => n.IsRead ? 1 : 0) })
+            .ToListAsync(ct);
+        return rows.Where(r => r.Id.HasValue).ToDictionary(r => r.Id!.Value, r => (r.Delivered, r.Read));
+    }
+}
+
+public class MongoNotificationBroadcastRepository(MongoDbContext db) : INotificationBroadcastRepository
+{
+    public async Task<NotificationBroadcast> AddAsync(NotificationBroadcast broadcast, CancellationToken ct = default)
+    {
+        await db.NotificationBroadcasts.InsertOneAsync(broadcast, cancellationToken: ct);
+        return broadcast;
+    }
+
+    public Task UpdateAsync(NotificationBroadcast broadcast, CancellationToken ct = default) =>
+        MongoRepoHelpers.ReplaceAsync(db.NotificationBroadcasts, broadcast, ct);
+
+    public async Task<NotificationBroadcast?> GetByClientRequestIdAsync(Guid senderUserId, string clientRequestId, CancellationToken ct = default) =>
+        await db.NotificationBroadcasts.Find(b => b.SenderUserId == senderUserId && b.ClientRequestId == clientRequestId).FirstOrDefaultAsync(ct);
+
+    public async Task<(IReadOnlyList<NotificationBroadcast> Items, int Total)> GetPageAsync(Guid? senderUserId, int skip, int take, CancellationToken ct = default)
+    {
+        var filter = senderUserId is { } id
+            ? Builders<NotificationBroadcast>.Filter.Eq(b => b.SenderUserId, id)
+            : Builders<NotificationBroadcast>.Filter.Empty;
+        filter &= Builders<NotificationBroadcast>.Filter.Eq(b => b.IsDeleted, false);
+        var total = await db.NotificationBroadcasts.CountDocumentsAsync(filter, cancellationToken: ct);
+        var items = await db.NotificationBroadcasts.Find(filter)
+            .SortByDescending(b => b.CreatedAtUtc)
+            .Skip(Math.Max(skip, 0))
+            .Limit(Math.Clamp(take, 1, 100))
+            .ToListAsync(ct);
+        return (items, (int)total);
     }
 }
 
@@ -471,6 +601,9 @@ public class MongoAssignmentRepository(MongoDbContext db) : IAssignmentRepositor
 
     public async Task<IReadOnlyList<Assignment>> GetByCourseAsync(Guid courseId, CancellationToken ct = default) =>
         await db.Assignments.Find(a => a.CourseId == courseId && !a.IsDeleted && a.IsActive).ToListAsync(ct);
+
+    public async Task<IReadOnlyList<Assignment>> GetActiveDueBetweenAsync(DateTime fromUtc, DateTime toUtc, CancellationToken ct = default) =>
+        await db.Assignments.Find(a => !a.IsDeleted && a.IsActive && a.DueDateUtc >= fromUtc && a.DueDateUtc < toUtc).ToListAsync(ct);
 
     public async Task<Assignment> AddAsync(Assignment assignment, CancellationToken ct = default)
     {

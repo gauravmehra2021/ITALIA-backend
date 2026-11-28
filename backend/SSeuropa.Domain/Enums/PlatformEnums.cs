@@ -89,7 +89,30 @@ public enum NotificationType
     Test = 2,
     Announcement = 3,
     Security = 4,
-    System = 5
+    System = 5,
+    /// <summary>A course was published, updated or opened for the student.</summary>
+    Course = 6,
+    /// <summary>A new lesson / lecture video is available.</summary>
+    Lesson = 7,
+    /// <summary>A new assignment, a deadline reminder or a grade.</summary>
+    Assignment = 8,
+    /// <summary>New learning material (PDF, audio…).</summary>
+    Material = 9
+}
+
+/// <summary>Who an announcement goes to.</summary>
+public enum NotificationAudience
+{
+    /// <summary>Every student the sender may reach (a teacher: the students of their own batches).</summary>
+    AllStudents = 0,
+    /// <summary>Chosen students.</summary>
+    Students = 1,
+    /// <summary>Students who can open one course.</summary>
+    Course = 2,
+    /// <summary>Students of one batch.</summary>
+    Batch = 3,
+    /// <summary>Every account with one team role (Admins and the Super Admin only).</summary>
+    Role = 4
 }
 
 public enum PreferredLanguage

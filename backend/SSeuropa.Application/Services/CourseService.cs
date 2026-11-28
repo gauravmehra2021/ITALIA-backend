@@ -16,6 +16,7 @@ public class CourseService
     private readonly ICurrentUserService _current;
     private readonly ICurriculumRepository? _curriculum;
     private readonly CourseAccessService? _access;
+    private readonly NotificationEvents? _events;
 
     public CourseService(
         ICourseRepository courses,
@@ -55,7 +56,21 @@ public class CourseService
         ICurrentUserService current,
         ICurriculumRepository? curriculum,
         CourseAccessService? access)
+        : this(courses, users, enrollments, materials, current, curriculum, access, null)
     {
+    }
+
+    public CourseService(
+        ICourseRepository courses,
+        IUserRepository users,
+        IEnrollmentRepository enrollments,
+        IMaterialRepository? materials,
+        ICurrentUserService current,
+        ICurriculumRepository? curriculum,
+        CourseAccessService? access,
+        NotificationEvents? events)
+    {
+        _events = events;
         _access = access;
         _curriculum = curriculum;
         _courses = courses;
@@ -185,6 +200,8 @@ public class CourseService
         };
 
         await _courses.AddAsync(course, ct);
+        if (_events is not null && course.Status == CourseStatus.Published)
+            await _events.CoursePublishedAsync(course, ct);
         return await MapAsync(course, ct);
     }
 
@@ -195,6 +212,7 @@ public class CourseService
         if (_current.Role == UserRole.Mentor && course.MentorId.HasValue && course.MentorId != _current.UserId)
             throw new UnauthorizedAccessDomainException("Teachers can only update their own courses.");
 
+        var wasPublished = course.Status == CourseStatus.Published;
         course.Title = request.Title.Trim();
         if (!string.IsNullOrWhiteSpace(request.Slug))
             course.Slug = request.Slug.Trim().ToLowerInvariant();
@@ -220,6 +238,14 @@ public class CourseService
         course.UpdatedAtUtc = DateTime.UtcNow;
 
         await _courses.UpdateAsync(course, ct);
+        if (_events is not null)
+        {
+            // Just published: "new course". Already published and the editor asked to tell students: "course updated".
+            if (!wasPublished && course.Status == CourseStatus.Published)
+                await _events.CoursePublishedAsync(course, ct);
+            else if (wasPublished && request.NotifyStudents)
+                await _events.CourseUpdatedAsync(course, request.UpdateNote, ct);
+        }
         return await MapAsync(course, ct);
     }
 
@@ -227,9 +253,12 @@ public class CourseService
     {
         EnsureInstructorOrAdmin();
         var course = await _courses.GetByIdAsync(id, ct) ?? throw new NotFoundException("Course", id);
+        var wasPublished = course.Status == CourseStatus.Published;
         course.Status = status;
         course.UpdatedAtUtc = DateTime.UtcNow;
         await _courses.UpdateAsync(course, ct);
+        if (_events is not null && !wasPublished && status == CourseStatus.Published)
+            await _events.CoursePublishedAsync(course, ct);
         return await MapAsync(course, ct);
     }
 

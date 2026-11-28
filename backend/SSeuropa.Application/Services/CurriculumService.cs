@@ -21,7 +21,8 @@ public class CurriculumService(
     IUserRepository users,
     ICurrentUserService current,
     CourseService courseService,
-    CourseAccessService access)
+    CourseAccessService access,
+    NotificationEvents events)
 {
     // Stars from a lesson score. 50% is the pass mark.
     public static int StarsFor(int scorePercent) => scorePercent switch
@@ -191,6 +192,7 @@ public class CurriculumService(
         await curriculum.AddUnitAsync(unit, ct);
         // A new unit starts with its first module (and that module's video lesson).
         await ResolveModuleAsync(unit, null, ct);
+        if (unit.Status == LessonStatus.Published) await events.UnitPublishedAsync(unit, ct);
         return await GetStaffUnitAsync(unit, ct);
     }
 
@@ -207,8 +209,10 @@ public class CurriculumService(
         EnsureCanEdit(await GetCourseAsync(unit.CourseId, ct));
         Require(request.Title, "Unit title");
 
+        var wasPublished = unit.Status == LessonStatus.Published;
         Apply(unit, request);
         await curriculum.UpdateUnitAsync(unit, ct);
+        if (!wasPublished && unit.Status == LessonStatus.Published) await events.UnitPublishedAsync(unit, ct);
         return await GetStaffUnitAsync(unit, ct);
     }
 
@@ -254,6 +258,7 @@ public class CurriculumService(
         Apply(lesson, request with { Order = null });
         await curriculum.AddLessonAsync(lesson, ct);
         await ModuleStructure.NormalizeUnitAsync(curriculum, unit.Id, ct);
+        if (await events.IsLiveAsync(lesson, ct)) await events.LessonPublishedAsync(lesson, ct);
         return await ToLessonDtoAsync(lesson, null, ct);
     }
 
@@ -269,6 +274,8 @@ public class CurriculumService(
         EnsureCanEdit(await GetCourseAsync(lesson.CourseId, ct));
         Require(request.Title, "Lesson title");
 
+        // Students are told when the lesson goes live: published now, or its lecture video was just added.
+        var wasLive = await events.IsLiveAsync(lesson, ct);
         var oldUnitId = lesson.UnitId;
         var targetUnitId = request.UnitId ?? lesson.UnitId;
         var moving = targetUnitId != lesson.UnitId || (request.ModuleId.HasValue && request.ModuleId != lesson.ModuleId);
@@ -289,6 +296,7 @@ public class CurriculumService(
         await curriculum.UpdateLessonAsync(lesson, ct);
         await ModuleStructure.NormalizeUnitAsync(curriculum, lesson.UnitId, ct);
         if (oldUnitId != lesson.UnitId) await ModuleStructure.NormalizeUnitAsync(curriculum, oldUnitId, ct);
+        if (!wasLive && await events.IsLiveAsync(lesson, ct)) await events.LessonPublishedAsync(lesson, ct);
         return await ToLessonDtoAsync(lesson, null, ct);
     }
 
@@ -336,6 +344,8 @@ public class CurriculumService(
             lesson.Status = status;
             await curriculum.UpdateLessonAsync(lesson, ct);
         }
+        // One notification for the whole course, not one per lesson.
+        if (status == LessonStatus.Published) await events.CurriculumPublishedAsync(courseId, ct);
     }
 
     public async Task<List<StudentCourseProgressDto>> GetStudentProgressAsync(Guid courseId, CancellationToken ct = default)

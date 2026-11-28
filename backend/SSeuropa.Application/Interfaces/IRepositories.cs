@@ -116,11 +116,44 @@ public interface ICertificateRepository
     Task<Certificate> AddAsync(Certificate certificate, CancellationToken ct = default);
 }
 
+/// <summary>
+/// Notifications of one recipient. Every read or change takes the recipient's id, so one person can
+/// never see or change another person's notifications. Deleted notifications are never returned.
+/// </summary>
 public interface INotificationRepository
 {
-    Task<IReadOnlyList<Notification>> GetByUserAsync(Guid userId, CancellationToken ct = default);
+    /// <summary>The person's latest notifications, newest first (at most <paramref name="limit"/>).</summary>
+    Task<IReadOnlyList<Notification>> GetByUserAsync(Guid userId, int limit = 200, CancellationToken ct = default);
+    Task<(IReadOnlyList<Notification> Items, int Total)> GetPageAsync(Guid userId, bool unreadOnly, int skip, int take, CancellationToken ct = default);
+    Task<int> CountUnreadAsync(Guid userId, CancellationToken ct = default);
+    Task<Notification?> GetForUserAsync(Guid id, Guid userId, CancellationToken ct = default);
     Task<Notification> AddAsync(Notification notification, CancellationToken ct = default);
-    Task MarkReadAsync(Guid id, CancellationToken ct = default);
+
+    /// <summary>
+    /// Saves many notifications at once. A notification whose DedupKey the recipient already has is skipped.
+    /// Returns the notifications that were saved.
+    /// </summary>
+    Task<IReadOnlyList<Notification>> AddManyAsync(IReadOnlyList<Notification> notifications, CancellationToken ct = default);
+
+    /// <summary>The recipients (of <paramref name="userIds"/>) who already have a notification with this DedupKey.</summary>
+    Task<IReadOnlySet<Guid>> GetUsersWithDedupKeyAsync(string dedupKey, IReadOnlyCollection<Guid> userIds, CancellationToken ct = default);
+
+    Task<bool> MarkReadAsync(Guid id, Guid userId, CancellationToken ct = default);
+    Task<int> MarkAllReadAsync(Guid userId, CancellationToken ct = default);
+    Task<bool> DeleteAsync(Guid id, Guid userId, CancellationToken ct = default);
+    Task<int> DeleteReadAsync(Guid userId, CancellationToken ct = default);
+
+    /// <summary>Per announcement: (recipients, read), counting deleted copies too.</summary>
+    Task<IReadOnlyDictionary<Guid, (int Delivered, int Read)>> GetBroadcastStatsAsync(IReadOnlyCollection<Guid> broadcastIds, CancellationToken ct = default);
+}
+
+public interface INotificationBroadcastRepository
+{
+    Task<NotificationBroadcast> AddAsync(NotificationBroadcast broadcast, CancellationToken ct = default);
+    Task UpdateAsync(NotificationBroadcast broadcast, CancellationToken ct = default);
+    Task<NotificationBroadcast?> GetByClientRequestIdAsync(Guid senderUserId, string clientRequestId, CancellationToken ct = default);
+    /// <summary>Newest first. <paramref name="senderUserId"/> null = every sender.</summary>
+    Task<(IReadOnlyList<NotificationBroadcast> Items, int Total)> GetPageAsync(Guid? senderUserId, int skip, int take, CancellationToken ct = default);
 }
 
 public interface IAnnouncementRepository
@@ -180,6 +213,8 @@ public interface IAssignmentRepository
 {
     Task<Assignment?> GetByIdAsync(Guid id, CancellationToken ct = default);
     Task<IReadOnlyList<Assignment>> GetByCourseAsync(Guid courseId, CancellationToken ct = default);
+    /// <summary>Active assignments whose deadline is in [fromUtc, toUtc) (deadline reminders).</summary>
+    Task<IReadOnlyList<Assignment>> GetActiveDueBetweenAsync(DateTime fromUtc, DateTime toUtc, CancellationToken ct = default);
     Task<Assignment> AddAsync(Assignment assignment, CancellationToken ct = default);
     Task UpdateAsync(Assignment assignment, CancellationToken ct = default);
     Task DeleteAsync(Guid id, CancellationToken ct = default);

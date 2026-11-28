@@ -29,6 +29,7 @@ public class InMemoryStore
     public List<Certificate> Certificates { get; } = [];
     public List<Notification> Notifications { get; } = [];
     public List<Announcement> Announcements { get; } = [];
+    public List<NotificationBroadcast> NotificationBroadcasts { get; } = [];
     public List<SupportTicket> Tickets { get; } = [];
     public List<AuditLog> AuditLogs { get; } = [];
     public List<AiSession> AiSessions { get; } = [];

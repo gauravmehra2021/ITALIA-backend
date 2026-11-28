@@ -174,7 +174,13 @@ public record MobileNotificationDto(
     string Title,
     string Message,
     string CreatedAt,
-    bool Read
+    bool Read,
+    // Exact type: "class" | "test" | "announcement" | "security" | "system" | "payment" | "course" | "lesson" | "assignment" | "material"
+    string? Kind = null,
+    // What to open: "Course" | "Lesson" | "Unit" | "Assignment" | "Material" | "Class"
+    string? RelatedEntityType = null,
+    string? RelatedEntityId = null,
+    string? CourseId = null
 );
 
 public record MobileTutorMessageDto(

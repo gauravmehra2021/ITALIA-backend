@@ -65,6 +65,7 @@ public sealed class MongoDbContext
     public IMongoCollection<Certificate> Certificates => Database.GetCollection<Certificate>("certificates");
     public IMongoCollection<Notification> Notifications => Database.GetCollection<Notification>("notifications");
     public IMongoCollection<Announcement> Announcements => Database.GetCollection<Announcement>("announcements");
+    public IMongoCollection<NotificationBroadcast> NotificationBroadcasts => Database.GetCollection<NotificationBroadcast>("notification_broadcasts");
     public IMongoCollection<SupportTicket> Tickets => Database.GetCollection<SupportTicket>("support_tickets");
     public IMongoCollection<AuditLog> AuditLogs => Database.GetCollection<AuditLog>("audit_logs");
     public IMongoCollection<AiSession> AiSessions => Database.GetCollection<AiSession>("ai_sessions");
@@ -149,9 +150,51 @@ public sealed class MongoDbContext
                 new CreateIndexOptions { Unique = true }),
             cancellationToken: ct);
 
-        await Notifications.Indexes.CreateOneAsync(
+        await Notifications.Indexes.CreateManyAsync([
             new CreateIndexModel<Notification>(
                 Builders<Notification>.IndexKeys.Ascending(n => n.UserId).Descending(n => n.CreatedAtUtc)),
+            // A person's list (newest first) and unread count.
+            new CreateIndexModel<Notification>(
+                Builders<Notification>.IndexKeys.Ascending(n => n.UserId).Ascending(n => n.IsDeleted).Descending(n => n.CreatedAtUtc),
+                new CreateIndexOptions { Name = "user_list" }),
+            new CreateIndexModel<Notification>(
+                Builders<Notification>.IndexKeys.Ascending(n => n.UserId).Ascending(n => n.IsRead).Ascending(n => n.IsDeleted),
+                new CreateIndexOptions { Name = "user_unread" }),
+            // The same event reaches each person once (rows without a key are not affected).
+            new CreateIndexModel<Notification>(
+                Builders<Notification>.IndexKeys.Ascending(n => n.UserId).Ascending(n => n.DedupKey),
+                new CreateIndexOptions<Notification>
+                {
+                    Name = "user_dedup",
+                    Unique = true,
+                    PartialFilterExpression = Builders<Notification>.Filter.Type(n => n.DedupKey, BsonType.String)
+                }),
+            // Read statistics of an announcement.
+            new CreateIndexModel<Notification>(
+                Builders<Notification>.IndexKeys.Ascending(n => n.BroadcastId),
+                new CreateIndexOptions<Notification>
+                {
+                    Name = "broadcast",
+                    // Guids are stored as binary (GuidRepresentation.Standard); rows without an announcement are left out.
+                    PartialFilterExpression = Builders<Notification>.Filter.Type(n => n.BroadcastId, BsonType.Binary)
+                })
+        ], ct);
+
+        await NotificationBroadcasts.Indexes.CreateManyAsync([
+            new CreateIndexModel<NotificationBroadcast>(Builders<NotificationBroadcast>.IndexKeys.Descending(b => b.CreatedAtUtc)),
+            new CreateIndexModel<NotificationBroadcast>(
+                Builders<NotificationBroadcast>.IndexKeys.Ascending(b => b.SenderUserId).Descending(b => b.CreatedAtUtc)),
+            new CreateIndexModel<NotificationBroadcast>(
+                Builders<NotificationBroadcast>.IndexKeys.Ascending(b => b.SenderUserId).Ascending(b => b.ClientRequestId),
+                new CreateIndexOptions<NotificationBroadcast>
+                {
+                    Unique = true,
+                    PartialFilterExpression = Builders<NotificationBroadcast>.Filter.Type(b => b.ClientRequestId, BsonType.String)
+                })
+        ], ct);
+
+        await Assignments.Indexes.CreateOneAsync(
+            new CreateIndexModel<Assignment>(Builders<Assignment>.IndexKeys.Ascending(a => a.DueDateUtc)),
             cancellationToken: ct);
 
         await AuditLogs.Indexes.CreateOneAsync(

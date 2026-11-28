@@ -19,7 +19,8 @@ public class CourseAccessService(
     IUserRepository users,
     IBatchRepository batches,
     ICourseRepository courses,
-    IEnrollmentRepository enrollments)
+    IEnrollmentRepository enrollments,
+    NotificationEvents? events = null)
 {
     /// <summary>Courses the user may join, or null when the user is a team member (no limit).</summary>
     public async Task<HashSet<Guid>?> GetAllowedCourseIdsAsync(Guid userId, CancellationToken ct = default)
@@ -108,6 +109,8 @@ public class CourseAccessService(
             }
             course.EnrolledCount += 1;
             await courses.UpdateAsync(course, ct);
+            // The course just opened for this student (their batch got it, or they joined the batch).
+            if (events is not null) await events.CourseAvailableAsync(user, course, ct);
         }
 
         foreach (var e in mine.Values.Where(e => e.Status == EnrollmentStatus.Active && !allowed.Contains(e.CourseId)))
