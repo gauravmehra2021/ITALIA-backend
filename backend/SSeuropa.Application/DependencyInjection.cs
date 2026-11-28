@@ -26,6 +26,7 @@ public static class DependencyInjection
         services.AddScoped<NotificationAudienceService>();
         services.AddScoped<NotificationEvents>();
         services.AddScoped<AnnouncementService>();
+        services.AddScoped<WebPushService>();
         services.AddScoped<DashboardService>();
         services.AddScoped<TeamService>();
         services.AddScoped<AccountService>();

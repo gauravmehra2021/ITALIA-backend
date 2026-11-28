@@ -742,3 +742,34 @@ public class MongoBatchRepository(MongoDbContext db) : IBatchRepository
     public Task DeleteAsync(Guid id, CancellationToken ct = default) =>
         db.Batches.DeleteOneAsync(b => b.Id == id, ct);
 }
+
+public class MongoWebPushSubscriptionRepository(MongoDbContext db) : IWebPushSubscriptionRepository
+{
+    public Task UpsertAsync(WebPushSubscription s, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var update = Builders<WebPushSubscription>.Update
+            .Set(x => x.UserId, s.UserId)
+            .Set(x => x.P256dh, s.P256dh)
+            .Set(x => x.Auth, s.Auth)
+            .Set(x => x.UserAgent, s.UserAgent)
+            .Set(x => x.UpdatedAtUtc, now)
+            .SetOnInsert(x => x.Id, s.Id)
+            .SetOnInsert(x => x.CreatedAtUtc, now)
+            .SetOnInsert(x => x.IsDeleted, false);
+        return db.WebPushSubscriptions.UpdateOneAsync(x => x.Endpoint == s.Endpoint, update, new UpdateOptions { IsUpsert = true }, ct);
+    }
+
+    public async Task<IReadOnlyList<WebPushSubscription>> GetByUsersAsync(IReadOnlyCollection<Guid> userIds, CancellationToken ct = default) =>
+        userIds.Count == 0 ? [] : await db.WebPushSubscriptions.Find(Builders<WebPushSubscription>.Filter.In(x => x.UserId, userIds)).ToListAsync(ct);
+
+    public async Task<bool> DeleteForUserAsync(Guid userId, string endpoint, CancellationToken ct = default) =>
+        (await db.WebPushSubscriptions.DeleteOneAsync(x => x.UserId == userId && x.Endpoint == endpoint, ct)).DeletedCount > 0;
+
+    public Task DeleteByEndpointAsync(string endpoint, CancellationToken ct = default) =>
+        db.WebPushSubscriptions.DeleteOneAsync(x => x.Endpoint == endpoint, ct);
+
+    public Task MarkSuccessAsync(string endpoint, CancellationToken ct = default) =>
+        db.WebPushSubscriptions.UpdateOneAsync(x => x.Endpoint == endpoint,
+            Builders<WebPushSubscription>.Update.Set(x => x.LastSuccessAtUtc, DateTime.UtcNow), cancellationToken: ct);
+}

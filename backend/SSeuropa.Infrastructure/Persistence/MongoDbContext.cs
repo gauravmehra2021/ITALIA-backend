@@ -66,6 +66,7 @@ public sealed class MongoDbContext
     public IMongoCollection<Notification> Notifications => Database.GetCollection<Notification>("notifications");
     public IMongoCollection<Announcement> Announcements => Database.GetCollection<Announcement>("announcements");
     public IMongoCollection<NotificationBroadcast> NotificationBroadcasts => Database.GetCollection<NotificationBroadcast>("notification_broadcasts");
+    public IMongoCollection<WebPushSubscription> WebPushSubscriptions => Database.GetCollection<WebPushSubscription>("web_push_subscriptions");
     public IMongoCollection<SupportTicket> Tickets => Database.GetCollection<SupportTicket>("support_tickets");
     public IMongoCollection<AuditLog> AuditLogs => Database.GetCollection<AuditLog>("audit_logs");
     public IMongoCollection<AiSession> AiSessions => Database.GetCollection<AiSession>("ai_sessions");
@@ -196,6 +197,11 @@ public sealed class MongoDbContext
         await Assignments.Indexes.CreateOneAsync(
             new CreateIndexModel<Assignment>(Builders<Assignment>.IndexKeys.Ascending(a => a.DueDateUtc)),
             cancellationToken: ct);
+
+        await WebPushSubscriptions.Indexes.CreateManyAsync([
+            new CreateIndexModel<WebPushSubscription>(Builders<WebPushSubscription>.IndexKeys.Ascending(s => s.Endpoint), new CreateIndexOptions { Unique = true }),
+            new CreateIndexModel<WebPushSubscription>(Builders<WebPushSubscription>.IndexKeys.Ascending(s => s.UserId))
+        ], ct);
 
         await AuditLogs.Indexes.CreateOneAsync(
             new CreateIndexModel<AuditLog>(Builders<AuditLog>.IndexKeys.Descending(a => a.CreatedAtUtc)),

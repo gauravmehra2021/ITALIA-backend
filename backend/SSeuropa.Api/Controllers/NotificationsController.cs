@@ -71,6 +71,29 @@ public class NotificationsController(
         return Ok(ApiResponse<NotificationBulkResultDto>.Ok(result, $"{result.Affected} read notification(s) deleted."));
     }
 
+    // ── System pop-ups (Web Push) for this browser ──────────────────────────
+
+    /// <summary>Whether pop-ups are available, and the public key browsers need to subscribe.</summary>
+    [HttpGet("push/config")]
+    public ActionResult<ApiResponse<WebPushConfigDto>> PushConfig([FromServices] WebPushService push)
+        => Ok(ApiResponse<WebPushConfigDto>.Ok(push.GetConfig()));
+
+    /// <summary>Turn pop-ups on for this browser (the signed-in user's own notifications only).</summary>
+    [HttpPost("push/subscribe")]
+    public async Task<ActionResult<ApiResponse<object>>> PushSubscribe(WebPushSubscribeRequest request, [FromServices] WebPushService push, CancellationToken ct)
+    {
+        await push.SubscribeAsync(request, ct);
+        return Ok(ApiResponse<object>.Ok(new { }, "Pop-up notifications are on for this browser."));
+    }
+
+    /// <summary>Turn pop-ups off for this browser (also called on sign-out).</summary>
+    [HttpPost("push/unsubscribe")]
+    public async Task<ActionResult<ApiResponse<object>>> PushUnsubscribe(WebPushUnsubscribeRequest request, [FromServices] WebPushService push, CancellationToken ct)
+    {
+        await push.UnsubscribeAsync(request, ct);
+        return Ok(ApiResponse<object>.Ok(new { }, "Pop-up notifications are off for this browser."));
+    }
+
     // ── Announcements (team) ────────────────────────────────────────────────
 
     /// <summary>

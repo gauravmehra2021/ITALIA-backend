@@ -147,6 +147,19 @@ public interface INotificationRepository
     Task<IReadOnlyDictionary<Guid, (int Delivered, int Read)>> GetBroadcastStatsAsync(IReadOnlyCollection<Guid> broadcastIds, CancellationToken ct = default);
 }
 
+/// <summary>Browsers that receive notifications as system pop-ups (Web Push).</summary>
+public interface IWebPushSubscriptionRepository
+{
+    /// <summary>Saves the browser for this user; an endpoint already saved (even for someone else) moves to this user.</summary>
+    Task UpsertAsync(WebPushSubscription subscription, CancellationToken ct = default);
+    Task<IReadOnlyList<WebPushSubscription>> GetByUsersAsync(IReadOnlyCollection<Guid> userIds, CancellationToken ct = default);
+    /// <summary>Removes the endpoint only if it belongs to this user (sign-out / turning pop-ups off).</summary>
+    Task<bool> DeleteForUserAsync(Guid userId, string endpoint, CancellationToken ct = default);
+    /// <summary>Removes an endpoint the push service says no longer exists.</summary>
+    Task DeleteByEndpointAsync(string endpoint, CancellationToken ct = default);
+    Task MarkSuccessAsync(string endpoint, CancellationToken ct = default);
+}
+
 public interface INotificationBroadcastRepository
 {
     Task<NotificationBroadcast> AddAsync(NotificationBroadcast broadcast, CancellationToken ct = default);

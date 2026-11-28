@@ -144,6 +144,37 @@ app versions and add `kind`, `relatedEntityType`, `relatedEntityId`, `courseId`.
 - One API instance keeps connections in memory. If the API ever runs on several servers, add a SignalR
   backplane (Redis) so a send on one server reaches connections on another.
 
+## System pop-ups (Web Push)
+
+Students can turn on pop-ups per computer (Notifications page or the bell dropdown → *Turn on*). Then every
+saved notification is also pushed to that browser, and the student portal's service worker (`public/sw.js`) shows
+a system pop-up when the portal is not in front — in another tab, minimised, or **closed** (the browser must be
+running). Clicking it opens the related course / lesson / live classes page.
+
+- Server: `WebPushNotificationChannel` (queues) → `WebPushDispatcher` (background, 8 at a time) → the browser's
+  push service (Google / Mozilla / Microsoft / Apple). Payload: id, title, body (≤ 300 chars), type, related ids. TTL 24 h.
+- Browsers the push service reports as gone (404/410) are removed. Collection `web_push_subscriptions`
+  (unique `Endpoint`, index `UserId`). A shared computer moves to whoever signs in next; sign-out removes it.
+- Only endpoints on the real push services are accepted (no arbitrary URLs).
+- Without VAPID keys Web Push is off; the portal then shows pop-ups itself while it is open in some tab.
+
+| Method & path | Description |
+|---|---|
+| `GET /api/notifications/push/config` | `{ enabled, publicKey }` |
+| `POST /api/notifications/push/subscribe` | `{ endpoint, keys: { p256dh, auth }, userAgent? }` |
+| `POST /api/notifications/push/unsubscribe` | `{ endpoint }` |
+
+Settings (secrets — put them in `/etc/sseuropa/api.env` on the VPS, never in git):
+
+```
+WebPush__PublicKey=…
+WebPush__PrivateKey=…
+WebPush__Subject=mailto:info@sseuropa.com
+```
+
+Generate a key pair once with `npx web-push generate-vapid-keys`. Changing the keys later means every browser
+has to turn pop-ups on again.
+
 ## Configuration
 
 No new required settings. Optional (environment variables use `__`):

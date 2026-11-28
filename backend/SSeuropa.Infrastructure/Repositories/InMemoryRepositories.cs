@@ -712,3 +712,49 @@ public class InMemoryBatchRepository(InMemoryStore store) : IBatchRepository
         return Task.CompletedTask;
     }
 }
+
+public class InMemoryWebPushSubscriptionRepository(InMemoryStore store) : IWebPushSubscriptionRepository
+{
+    private static readonly object Gate = new();
+
+    public Task UpsertAsync(WebPushSubscription s, CancellationToken ct = default)
+    {
+        lock (Gate)
+        {
+            var existing = store.WebPushSubscriptions.FirstOrDefault(x => x.Endpoint == s.Endpoint);
+            if (existing is null) store.WebPushSubscriptions.Add(s);
+            else
+            {
+                existing.UserId = s.UserId;
+                existing.P256dh = s.P256dh;
+                existing.Auth = s.Auth;
+                existing.UserAgent = s.UserAgent;
+                existing.UpdatedAtUtc = DateTime.UtcNow;
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<WebPushSubscription>> GetByUsersAsync(IReadOnlyCollection<Guid> userIds, CancellationToken ct = default)
+    {
+        lock (Gate) return Task.FromResult<IReadOnlyList<WebPushSubscription>>(store.WebPushSubscriptions.Where(x => userIds.Contains(x.UserId)).ToList());
+    }
+
+    public Task<bool> DeleteForUserAsync(Guid userId, string endpoint, CancellationToken ct = default)
+    {
+        lock (Gate) return Task.FromResult(store.WebPushSubscriptions.RemoveAll(x => x.UserId == userId && x.Endpoint == endpoint) > 0);
+    }
+
+    public Task DeleteByEndpointAsync(string endpoint, CancellationToken ct = default)
+    {
+        lock (Gate) store.WebPushSubscriptions.RemoveAll(x => x.Endpoint == endpoint);
+        return Task.CompletedTask;
+    }
+
+    public Task MarkSuccessAsync(string endpoint, CancellationToken ct = default)
+    {
+        lock (Gate)
+            foreach (var s in store.WebPushSubscriptions.Where(x => x.Endpoint == endpoint)) s.LastSuccessAtUtc = DateTime.UtcNow;
+        return Task.CompletedTask;
+    }
+}

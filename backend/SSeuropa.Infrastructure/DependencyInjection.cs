@@ -36,6 +36,15 @@ public static class DependencyInjection
         services.AddSingleton<Background.AssignmentDeadlineReminderService>();
         services.AddHostedService(sp => sp.GetRequiredService<Background.AssignmentDeadlineReminderService>());
 
+        // Web Push (system pop-ups even when the portal tab is closed). Off until WebPush keys are set.
+        services.AddSingleton(configuration.GetSection("WebPush").Get<SSeuropa.Application.Services.WebPushOptions>()
+                              ?? new SSeuropa.Application.Services.WebPushOptions());
+        services.AddSingleton<WebPush.WebPushQueue>();
+        services.AddSingleton<WebPush.IWebPushSender, WebPush.VapidWebPushSender>();
+        services.AddSingleton<INotificationChannel, WebPush.WebPushNotificationChannel>();
+        services.AddSingleton<WebPush.WebPushDispatcher>();
+        services.AddHostedService(sp => sp.GetRequiredService<WebPush.WebPushDispatcher>());
+
         var key = configuration["Jwt:Key"] ?? "SSEuropa-Demo-Signing-Key-At-Least-32-Chars!";
         services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddJwtBearer(options =>
@@ -112,6 +121,7 @@ public static class DependencyInjection
             services.AddScoped<INotificationRepository, MongoNotificationRepository>();
             services.AddScoped<IAnnouncementRepository, MongoAnnouncementRepository>();
             services.AddScoped<INotificationBroadcastRepository, MongoNotificationBroadcastRepository>();
+            services.AddScoped<IWebPushSubscriptionRepository, MongoWebPushSubscriptionRepository>();
             services.AddScoped<ISupportTicketRepository, MongoSupportTicketRepository>();
             services.AddScoped<IAuditLogRepository, MongoAuditLogRepository>();
             services.AddScoped<IAiSessionRepository, MongoAiSessionRepository>();
@@ -144,6 +154,7 @@ public static class DependencyInjection
             services.AddScoped<INotificationRepository, InMemoryNotificationRepository>();
             services.AddScoped<IAnnouncementRepository, InMemoryAnnouncementRepository>();
             services.AddScoped<INotificationBroadcastRepository, InMemoryNotificationBroadcastRepository>();
+            services.AddScoped<IWebPushSubscriptionRepository, InMemoryWebPushSubscriptionRepository>();
             services.AddScoped<ISupportTicketRepository, InMemorySupportTicketRepository>();
             services.AddScoped<IAuditLogRepository, InMemoryAuditLogRepository>();
             services.AddScoped<IAiSessionRepository, InMemoryAiSessionRepository>();
