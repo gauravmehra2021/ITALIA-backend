@@ -329,7 +329,7 @@ public class AuthService
         if (!next.Any(char.IsLetter) || !next.Any(char.IsDigit))
             throw new ValidationDomainException("The new password must contain letters and at least one number.");
         if (_hasher.Verify(next, user.PasswordHash))
-            throw new ValidationDomainException("Choose a password different from the temporary one.");
+            throw new ValidationDomainException("Choose a password different from your current one.");
 
         user.PasswordHash = _hasher.Hash(next);
         user.MustChangePassword = false;

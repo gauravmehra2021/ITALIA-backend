@@ -21,9 +21,14 @@ public interface INotificationsClient
 
     /// <summary>Content of a course the person can open changed (no private data).</summary>
     Task CourseUpdated(CourseUpdatedEvent update);
+
+    /// <summary>Notifications taken back by their sender: remove them from open lists.</summary>
+    Task NotificationsRemoved(NotificationsRemovedEvent removed);
 }
 
 public record CourseUpdatedEvent(Guid CourseId);
+
+public record NotificationsRemovedEvent(IReadOnlyList<Guid> Ids, int UnreadCount);
 
 /// <summary>SignalR group names. Only the server puts connections in groups; clients can't join any group themselves.</summary>
 public static class HubGroups

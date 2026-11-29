@@ -122,6 +122,32 @@ public class AnnouncementService(
         };
     }
 
+    /// <summary>
+    /// Deletes a sent announcement: it disappears from every recipient's notifications (also live) and from
+    /// the history. Admins and the Super Admin can delete any announcement; others only their own.
+    /// </summary>
+    public async Task<int> DeleteAsync(Guid broadcastId, CancellationToken ct = default)
+    {
+        var (senderId, role) = RequireSender();
+        var broadcast = await broadcasts.GetByIdAsync(broadcastId, ct) ?? throw new NotFoundException("Announcement", broadcastId);
+        if (broadcast.SenderUserId != senderId && role is not (UserRole.Admin or UserRole.SuperAdmin))
+            throw new UnauthorizedAccessDomainException("You can only delete announcements you sent.");
+
+        var removed = await notifier.RemoveBroadcastCopiesAsync(broadcast.Id, ct);
+        broadcast.IsDeleted = true;
+        broadcast.DeletedAtUtc = DateTime.UtcNow;
+        await broadcasts.UpdateAsync(broadcast, ct);
+
+        await audit.AddAsync(new AuditLog
+        {
+            ActorUserId = senderId,
+            Action = "delete_notification",
+            Resource = "notification",
+            Details = $"Deleted announcement '{broadcast.Title}' ({removed} copies removed)"
+        }, ct);
+        return removed;
+    }
+
     /// <summary>The students, courses, batches and roles the signed-in member may send to (for the compose form).</summary>
     public async Task<NotificationAudienceOptionsDto> GetAudienceOptionsAsync(CancellationToken ct = default)
     {

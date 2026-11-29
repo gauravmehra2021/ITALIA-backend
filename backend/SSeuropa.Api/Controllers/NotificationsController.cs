@@ -120,6 +120,16 @@ public class NotificationsController(
         [FromQuery] int page = 1, [FromQuery] int pageSize = 10, CancellationToken ct = default)
         => Ok(ApiResponse<PagedResult<NotificationBroadcastDto>>.Ok(await announcements.GetHistoryAsync(page, pageSize, ct)));
 
+    /// <summary>Deletes a sent announcement from every recipient (Admins: any; others: their own).</summary>
+    [HttpDelete("announcements/{id:guid}")]
+    [Authorize(Roles = TeamRoles)]
+    [TeamModule(TeamPermissions.Notifications)]
+    public async Task<ActionResult<ApiResponse<object>>> DeleteAnnouncement(Guid id, CancellationToken ct)
+    {
+        var removed = await announcements.DeleteAsync(id, ct);
+        return Ok(ApiResponse<object>.Ok(new { removed }, $"Announcement deleted for {removed} {(removed == 1 ? "person" : "people")}."));
+    }
+
     /// <summary>Students, courses, batches and roles the caller may send to (for the compose form).</summary>
     [HttpGet("audience")]
     [Authorize(Roles = TeamRoles)]

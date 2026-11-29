@@ -20,6 +20,9 @@ public interface INotificationChannel
     /// <summary>The person's unread count changed (read / deleted), e.g. to update their other open tabs and devices.</summary>
     Task UnreadCountChangedAsync(Guid userId, int unreadCount, CancellationToken ct = default);
 
+    /// <summary>Some of the person's notifications were taken back (the sender deleted the announcement).</summary>
+    Task NotificationsRemovedAsync(Guid userId, IReadOnlyList<Guid> notificationIds, int unreadCount, CancellationToken ct = default) => Task.CompletedTask;
+
     /// <summary>The content of a course changed: open pages of that course may refresh. Carries no private data.</summary>
     Task CourseUpdatedAsync(Guid courseId, CancellationToken ct = default) => Task.CompletedTask;
 }

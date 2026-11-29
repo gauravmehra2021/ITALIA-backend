@@ -36,6 +36,9 @@ public sealed class SignalRNotificationChannel(
     public Task UnreadCountChangedAsync(Guid userId, int unreadCount, CancellationToken ct = default) =>
         hub.Clients.Group(HubGroups.User(userId)).UnreadCountChanged(new UnreadCountDto(unreadCount));
 
+    public Task NotificationsRemovedAsync(Guid userId, IReadOnlyList<Guid> notificationIds, int unreadCount, CancellationToken ct = default) =>
+        hub.Clients.Group(HubGroups.User(userId)).NotificationsRemoved(new NotificationsRemovedEvent(notificationIds, unreadCount));
+
     public Task CourseUpdatedAsync(Guid courseId, CancellationToken ct = default) =>
         hub.Clients.Group(HubGroups.Course(courseId)).CourseUpdated(new CourseUpdatedEvent(courseId));
 }

@@ -54,7 +54,11 @@ public sealed class TeamAccessFilter(TeamAccessCache cache, IUserRepository user
         var roleValue = principal.FindFirstValue(ClaimTypes.Role) ?? principal.FindFirstValue("role");
         // The Super Admin gets the same account checks (still active, not signed out after a password / email change);
         // module permissions below only apply to Admin, Staff and Teacher.
-        if (!Enum.TryParse<UserRole>(roleValue, out var tokenRole) || !(TeamPermissions.TeamRoles.Contains(tokenRole) || tokenRole == UserRole.SuperAdmin)) return;
+        if (!Enum.TryParse<UserRole>(roleValue, out var tokenRole)) return;
+        // Students get the same account checks too: a removed or suspended student is signed out at once,
+        // not only when their token expires.
+        var isStudent = tokenRole == UserRole.User;
+        if (!(isStudent || TeamPermissions.TeamRoles.Contains(tokenRole) || tokenRole == UserRole.SuperAdmin)) return;
 
         var idValue = principal.FindFirstValue(ClaimTypes.NameIdentifier) ?? principal.FindFirstValue(JwtRegisteredClaimNames.Sub);
         if (!Guid.TryParse(idValue, out var userId)) return;
@@ -62,7 +66,7 @@ public sealed class TeamAccessFilter(TeamAccessCache cache, IUserRepository user
         var user = await cache.GetAsync(userId, users, context.HttpContext.RequestAborted);
         if (user is null || user.IsDeleted || user.Status is AccountStatus.Suspended or AccountStatus.Disabled)
         {
-            context.Result = Fail(StatusCodes.Status401Unauthorized, "Your account is no longer active. Please contact the Super Admin.");
+            context.Result = Fail(StatusCodes.Status401Unauthorized, isStudent ? "Your account is no longer active. Please contact SS Europa." : "Your account is no longer active. Please contact the Super Admin.");
             return;
         }
         if (user.Role != tokenRole)
@@ -76,7 +80,7 @@ public sealed class TeamAccessFilter(TeamAccessCache cache, IUserRepository user
             return;
         }
 
-        if (tokenRole == UserRole.SuperAdmin) return; // the Super Admin can open everything
+        if (tokenRole == UserRole.SuperAdmin || isStudent) return; // the Super Admin can open everything; module permissions are only for the team
 
         // Services read this through ICurrentUserService.ModuleAccess (e.g. a Teacher with full Students access sees every student).
         context.HttpContext.Items[TeamAccessItems.Key] =

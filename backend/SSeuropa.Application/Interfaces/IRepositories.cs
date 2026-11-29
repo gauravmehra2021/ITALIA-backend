@@ -143,6 +143,9 @@ public interface INotificationRepository
     Task<bool> DeleteAsync(Guid id, Guid userId, CancellationToken ct = default);
     Task<int> DeleteReadAsync(Guid userId, CancellationToken ct = default);
 
+    /// <summary>Hides every copy of an announcement (the sender deleted it). Returns the copies that were still visible.</summary>
+    Task<IReadOnlyList<(Guid UserId, Guid NotificationId, bool WasUnread)>> DeleteByBroadcastAsync(Guid broadcastId, CancellationToken ct = default);
+
     /// <summary>Per announcement: (recipients, read), counting deleted copies too.</summary>
     Task<IReadOnlyDictionary<Guid, (int Delivered, int Read)>> GetBroadcastStatsAsync(IReadOnlyCollection<Guid> broadcastIds, CancellationToken ct = default);
 }
@@ -165,6 +168,7 @@ public interface INotificationBroadcastRepository
     Task<NotificationBroadcast> AddAsync(NotificationBroadcast broadcast, CancellationToken ct = default);
     Task UpdateAsync(NotificationBroadcast broadcast, CancellationToken ct = default);
     Task<NotificationBroadcast?> GetByClientRequestIdAsync(Guid senderUserId, string clientRequestId, CancellationToken ct = default);
+    Task<NotificationBroadcast?> GetByIdAsync(Guid id, CancellationToken ct = default);
     /// <summary>Newest first. <paramref name="senderUserId"/> null = every sender.</summary>
     Task<(IReadOnlyList<NotificationBroadcast> Items, int Total)> GetPageAsync(Guid? senderUserId, int skip, int take, CancellationToken ct = default);
 }

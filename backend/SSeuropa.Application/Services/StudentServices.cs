@@ -144,7 +144,9 @@ public class StudentService(
     IEmailService email,
     IAuditLogRepository audit,
     ICurrentUserService current,
-    CourseAccessService access)
+    CourseAccessService access,
+    ISessionRepository? sessions = null,
+    ITeamAccessCache? accessCache = null)
 {
     // The endpoints already check each person's Students / Batches permission; here any team member may act.
     private bool IsAdmin => current.IsInRole(UserRole.Admin, UserRole.SuperAdmin, UserRole.Staff, UserRole.Mentor);
@@ -311,6 +313,42 @@ public class StudentService(
         await users.UpdateAsync(user, ct);
         await LogAsync(isActive ? "student_activated" : "student_suspended", $"{(isActive ? "Activated" : "Suspended")} student {user.Email}", ct);
         return await GetDtoAsync(user, ct);
+    }
+
+    /// <summary>
+    /// Removes a student: they are signed out everywhere at once and can't sign in again, leave their batches
+    /// (so the batches can be deleted) and lose access to their courses. Their progress and history are kept,
+    /// and the row stays in the list as "Removed".
+    /// </summary>
+    public async Task DeleteStudentAsync(Guid id, CancellationToken ct = default)
+    {
+        EnsureCanManageStudents();
+        var user = await GetStudentAsync(id, ct);
+        if (user.IsDeleted) return;
+
+        var now = DateTime.UtcNow;
+        user.IsDeleted = true;
+        user.DeletedAtUtc = now;
+        user.Status = AccountStatus.Disabled;
+        user.AwaitingLogin = false;
+        // Whole seconds: tokens carry their issue time in whole seconds.
+        user.AccessRevokedAtUtc = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+        user.SetBatches([]);
+        await users.UpdateAsync(user, ct);
+        await access.SyncEnrollmentsAsync(user, ct);
+
+        if (sessions is not null)
+        {
+            foreach (var session in await sessions.GetByUserAsync(user.Id, ct))
+            {
+                if (session.IsRevoked) continue;
+                session.IsRevoked = true;
+                session.RevokedAtUtc = now;
+                await sessions.UpdateAsync(session, ct);
+            }
+        }
+        accessCache?.Invalidate(user.Id);
+        await LogAsync("student_deleted", $"Removed student {user.FullName} ({user.Email})", ct);
     }
 
     /// <summary>Issues a new temporary password, emails it, and asks the student to choose a new one at next sign-in.</summary>

@@ -56,4 +56,14 @@ public class EnquiriesController(
         var result = await service.UpdateStatusAsync(id, request, ct);
         return Ok(ApiResponse<EnquiryDto>.Ok(result, "Enquiry status updated successfully."));
     }
+
+    /// <summary>Deletes an enquiry (needs full Admissions access). Asked to confirm in the admin panel first.</summary>
+    [HttpDelete("{id:guid}")]
+    [Authorize(Roles = "SuperAdmin,Admin,Staff,Mentor")]
+    [TeamModule(TeamPermissions.Enquiries)]
+    public async Task<ActionResult<ApiResponse<object>>> Delete(Guid id, CancellationToken ct)
+    {
+        await service.DeleteAsync(id, ct);
+        return Ok(ApiResponse<object>.Ok(new { }, "Enquiry deleted."));
+    }
 }

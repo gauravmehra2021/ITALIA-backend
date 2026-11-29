@@ -404,6 +404,18 @@ public class InMemoryNotificationRepository(InMemoryStore store) : INotification
             return read.Count;
         }));
 
+    public Task<IReadOnlyList<(Guid UserId, Guid NotificationId, bool WasUnread)>> DeleteByBroadcastAsync(Guid broadcastId, CancellationToken ct = default) =>
+        Task.FromResult(Locked<IReadOnlyList<(Guid, Guid, bool)>>(() =>
+        {
+            var visible = store.Notifications.Where(n => n.BroadcastId == broadcastId && !n.IsDeleted && n.UserId.HasValue).ToList();
+            foreach (var n in visible)
+            {
+                n.IsDeleted = true;
+                n.DeletedAtUtc = DateTime.UtcNow;
+            }
+            return visible.Select(n => (n.UserId!.Value, n.Id, !n.IsRead)).ToList();
+        }));
+
     public Task<IReadOnlyDictionary<Guid, (int Delivered, int Read)>> GetBroadcastStatsAsync(IReadOnlyCollection<Guid> broadcastIds, CancellationToken ct = default) =>
         Task.FromResult(Locked<IReadOnlyDictionary<Guid, (int, int)>>(() =>
         {
@@ -435,6 +447,11 @@ public class InMemoryNotificationBroadcastRepository(InMemoryStore store) : INot
     {
         lock (Gate)
             return Task.FromResult(store.NotificationBroadcasts.FirstOrDefault(b => b.SenderUserId == senderUserId && b.ClientRequestId == clientRequestId));
+    }
+
+    public Task<NotificationBroadcast?> GetByIdAsync(Guid id, CancellationToken ct = default)
+    {
+        lock (Gate) return Task.FromResult(store.NotificationBroadcasts.FirstOrDefault(b => b.Id == id && !b.IsDeleted));
     }
 
     public Task<(IReadOnlyList<NotificationBroadcast> Items, int Total)> GetPageAsync(Guid? senderUserId, int skip, int take, CancellationToken ct = default)

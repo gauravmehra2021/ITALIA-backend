@@ -442,6 +442,16 @@ public class MongoNotificationRepository(MongoDbContext db) : INotificationRepos
         return (int)result.ModifiedCount;
     }
 
+    public async Task<IReadOnlyList<(Guid UserId, Guid NotificationId, bool WasUnread)>> DeleteByBroadcastAsync(Guid broadcastId, CancellationToken ct = default)
+    {
+        var filter = F.Eq(n => n.BroadcastId, broadcastId) & F.Eq(n => n.IsDeleted, false);
+        var visible = await db.Notifications.Find(filter).Project(n => new { n.Id, n.UserId, n.IsRead }).ToListAsync(ct);
+        if (visible.Count == 0) return [];
+        await db.Notifications.UpdateManyAsync(filter,
+            Builders<Notification>.Update.Set(n => n.IsDeleted, true).Set(n => n.DeletedAtUtc, DateTime.UtcNow), cancellationToken: ct);
+        return visible.Where(v => v.UserId.HasValue).Select(v => (v.UserId!.Value, v.Id, !v.IsRead)).ToList();
+    }
+
     public async Task<IReadOnlyDictionary<Guid, (int Delivered, int Read)>> GetBroadcastStatsAsync(IReadOnlyCollection<Guid> broadcastIds, CancellationToken ct = default)
     {
         if (broadcastIds.Count == 0) return new Dictionary<Guid, (int, int)>();
@@ -467,6 +477,9 @@ public class MongoNotificationBroadcastRepository(MongoDbContext db) : INotifica
 
     public async Task<NotificationBroadcast?> GetByClientRequestIdAsync(Guid senderUserId, string clientRequestId, CancellationToken ct = default) =>
         await db.NotificationBroadcasts.Find(b => b.SenderUserId == senderUserId && b.ClientRequestId == clientRequestId).FirstOrDefaultAsync(ct);
+
+    public async Task<NotificationBroadcast?> GetByIdAsync(Guid id, CancellationToken ct = default) =>
+        await db.NotificationBroadcasts.Find(b => b.Id == id && !b.IsDeleted).FirstOrDefaultAsync(ct);
 
     public async Task<(IReadOnlyList<NotificationBroadcast> Items, int Total)> GetPageAsync(Guid? senderUserId, int skip, int take, CancellationToken ct = default)
     {

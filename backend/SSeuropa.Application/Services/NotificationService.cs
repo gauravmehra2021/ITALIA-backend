@@ -78,6 +78,32 @@ public class NotificationService(
         return saved;
     }
 
+    /// <summary>
+    /// Takes an announcement back: hides every recipient's copy and updates their open apps
+    /// (the item disappears, the badge drops if it was unread). Returns how many copies were removed.
+    /// </summary>
+    public async Task<int> RemoveBroadcastCopiesAsync(Guid broadcastId, CancellationToken ct = default)
+    {
+        var removed = await notifications.DeleteByBroadcastAsync(broadcastId, ct);
+        foreach (var group in removed.GroupBy(r => r.UserId))
+        {
+            var ids = group.Select(r => r.NotificationId).ToList();
+            var unread = await notifications.CountUnreadAsync(group.Key, ct);
+            foreach (var channel in channels)
+            {
+                try
+                {
+                    await channel.NotificationsRemovedAsync(group.Key, ids, unread, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Removal update failed on {Channel}", channel.GetType().Name);
+                }
+            }
+        }
+        return removed.Count;
+    }
+
     /// <summary>Tells open pages of a course that its content changed (no private data, no database row).</summary>
     public async Task SignalCourseUpdatedAsync(Guid courseId)
     {

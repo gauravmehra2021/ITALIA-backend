@@ -38,6 +38,15 @@ public class StudentsController(StudentService service) : ControllerBase
     public async Task<ActionResult<ApiResponse<StudentDto>>> SetStatus(Guid id, [FromBody] SetStudentStatusRequest request, CancellationToken ct)
         => Ok(ApiResponse<StudentDto>.Ok(await service.SetStudentStatusAsync(id, request.IsActive, ct), "Student status updated."));
 
+    /// <summary>Removes the student (signed out at once, can't sign in again; progress is kept). Needs full Students access.</summary>
+    [HttpDelete("{id:guid}")]
+    [Authorize(Roles = "SuperAdmin,Admin,Staff,Mentor")]
+    public async Task<ActionResult<ApiResponse<object>>> Delete(Guid id, CancellationToken ct)
+    {
+        await service.DeleteStudentAsync(id, ct);
+        return Ok(ApiResponse<object>.Ok(new { }, "Student removed."));
+    }
+
     [HttpPost("{id:guid}/reset-password")]
     [Authorize(Roles = "SuperAdmin,Admin,Staff,Mentor")]
     public async Task<ActionResult<ApiResponse<StudentPasswordResultDto>>> ResetPassword(Guid id, CancellationToken ct)

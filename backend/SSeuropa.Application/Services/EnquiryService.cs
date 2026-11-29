@@ -127,6 +127,24 @@ public class EnquiryService
         return Map(item);
     }
 
+    /// <summary>
+    /// Deletes an enquiry for good (e.g. spam or a duplicate). A student account already made from it
+    /// (enquiry marked Paid) is not touched — remove that from Students if needed.
+    /// </summary>
+    public async Task DeleteAsync(Guid id, CancellationToken ct = default)
+    {
+        EnsureStaffOrAdmin();
+        var item = await _enquiries.GetByIdAsync(id, ct) ?? throw new NotFoundException("Enquiry", id);
+        await _enquiries.DeleteAsync(id, ct);
+        await _audit.AddAsync(new AuditLog
+        {
+            ActorUserId = _current.UserId!.Value,
+            Action = "delete_enquiry",
+            Resource = "enquiry",
+            Details = $"Deleted enquiry from {item.FullName} ({item.Email}), status '{item.Status}'"
+        }, ct);
+    }
+
     private void EnsureStaffOrAdmin()
     {
         if (_current.UserId is null || !_current.IsInRole(UserRole.Staff, UserRole.Admin, UserRole.SuperAdmin, UserRole.Mentor))
