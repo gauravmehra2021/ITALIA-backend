@@ -169,7 +169,9 @@ https://sseuropa.com";
             ?? Environment.GetEnvironmentVariable("SMTP_FROM_NAME")
             ?? "SS Europa";
 
-        var isConfigured = !string.IsNullOrWhiteSpace(smtpHost) &&
+        // Email:Enabled=false keeps every email in the log only (the test suite sets it).
+        var isConfigured = !string.Equals(_config["Email:Enabled"], "false", StringComparison.OrdinalIgnoreCase) &&
+                           !string.IsNullOrWhiteSpace(smtpHost) &&
                            !string.IsNullOrWhiteSpace(smtpUser) &&
                            !string.IsNullOrWhiteSpace(smtpPass) &&
                            !smtpPass.StartsWith("YOUR_", StringComparison.OrdinalIgnoreCase);

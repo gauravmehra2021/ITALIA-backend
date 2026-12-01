@@ -47,6 +47,12 @@ public class StudentsController(StudentService service) : ControllerBase
         return Ok(ApiResponse<object>.Ok(new { }, "Student removed."));
     }
 
+    /// <summary>The team confirmed the student's email: removes "Email not verified". Needs full Students access.</summary>
+    [HttpPost("{id:guid}/verify-email")]
+    [Authorize(Roles = "SuperAdmin,Admin,Staff,Mentor")]
+    public async Task<ActionResult<ApiResponse<StudentDto>>> VerifyEmail(Guid id, CancellationToken ct)
+        => Ok(ApiResponse<StudentDto>.Ok(await service.VerifyStudentEmailAsync(id, ct), "Email marked as verified."));
+
     [HttpPost("{id:guid}/reset-password")]
     [Authorize(Roles = "SuperAdmin,Admin,Staff,Mentor")]
     public async Task<ActionResult<ApiResponse<StudentPasswordResultDto>>> ResetPassword(Guid id, CancellationToken ct)

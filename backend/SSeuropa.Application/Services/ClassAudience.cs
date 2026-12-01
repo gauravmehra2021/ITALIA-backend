@@ -13,7 +13,7 @@ public static class ClassAudience
 {
     public static bool IsFor(ClassSession session, User student, IReadOnlySet<Guid> activeCourseIds)
     {
-        if (student.IsDeleted) return false;
+        if (student.IsDeleted || session.IsDeleted) return false;
         return session.BatchId is { } batchId
             ? student.IsInBatch(batchId)
             : session.CourseId != Guid.Empty && activeCourseIds.Contains(session.CourseId);
@@ -37,6 +37,8 @@ public static class ClassAudience
     public static IEnumerable<ClassSession> ForStudent(IEnumerable<ClassSession> classes, User student, IEnumerable<Enrollment> studentEnrollments)
     {
         var active = studentEnrollments.Where(e => e.Status == EnrollmentStatus.Active).Select(e => e.CourseId).ToHashSet();
-        return classes.Where(c => IsFor(c, student, active));
+        // Past classes the student removed from their own list stay hidden everywhere (portal and app).
+        var hidden = (student.HiddenClassIds ?? []).ToHashSet();
+        return classes.Where(c => !hidden.Contains(c.Id) && IsFor(c, student, active));
     }
 }

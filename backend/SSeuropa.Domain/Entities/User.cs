@@ -31,6 +31,9 @@ public class User : EntityBase
     /// <summary>Students only: every batch the student is in (e.g. a morning and an evening batch).</summary>
     public List<Guid> BatchIds { get; set; } = [];
 
+    /// <summary>Students only: past live classes they removed from their own list (other students still see them).</summary>
+    public List<Guid> HiddenClassIds { get; set; } = [];
+
     /// <summary>All batches of this student, including a batch saved before students could be in several.</summary>
     public IReadOnlyList<Guid> AllBatchIds()
     {

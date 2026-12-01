@@ -32,6 +32,32 @@ public class ClassesController(ClassService classService, IValidator<CreateClass
     public async Task<ActionResult<ApiResponse<ClassSessionDto>>> Cancel(Guid id, CancellationToken ct)
         => Ok(ApiResponse<ClassSessionDto>.Ok(await classService.CancelAsync(id, ct), "Class cancelled."));
 
+    /// <summary>Change an upcoming class (time, length, substitute teacher, link, title); its students are told.</summary>
+    [HttpPut("{id:guid}")]
+    [Authorize(Roles = "SuperAdmin,Admin,Staff,Mentor")]
+    [TeamModule(TeamPermissions.Classes)]
+    public async Task<ActionResult<ApiResponse<ClassSessionDto>>> Update(Guid id, [FromBody] UpdateClassRequest request, CancellationToken ct)
+        => Ok(ApiResponse<ClassSessionDto>.Ok(await classService.UpdateAsync(id, request, ct), "Class updated."));
+
+    /// <summary>Delete a past or cancelled class for everyone (kept in the database, hidden).</summary>
+    [HttpDelete("{id:guid}")]
+    [Authorize(Roles = "SuperAdmin,Admin,Staff,Mentor")]
+    [TeamModule(TeamPermissions.Classes)]
+    public async Task<ActionResult<ApiResponse<object>>> Delete(Guid id, CancellationToken ct)
+    {
+        await classService.DeleteAsync(id, ct);
+        return Ok(ApiResponse<object>.Ok(new { }, "Class deleted."));
+    }
+
+    /// <summary>A student removes a past class from their own list only.</summary>
+    [HttpPost("{id:guid}/hide")]
+    [Authorize(Roles = "User")]
+    public async Task<ActionResult<ApiResponse<object>>> HideForMe(Guid id, CancellationToken ct)
+    {
+        await classService.HideForMeAsync(id, ct);
+        return Ok(ApiResponse<object>.Ok(new { }, "Removed from your list."));
+    }
+
     [HttpGet("{id:guid}/meeting")]
     public async Task<ActionResult<ApiResponse<ClassSessionDto>>> Meeting(Guid id, CancellationToken ct)
         => Ok(ApiResponse<ClassSessionDto>.Ok(await classService.GetMeetingAccessAsync(id, ct)));

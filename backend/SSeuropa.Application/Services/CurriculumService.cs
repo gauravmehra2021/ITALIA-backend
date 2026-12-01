@@ -355,7 +355,9 @@ public class CurriculumService(
     {
         EnsureStaff();
         await GetCourseAsync(courseId, ct);
-        var totalLessons = (await curriculum.GetLessonsByCourseAsync(courseId, ct)).Count(l => l.Status == LessonStatus.Published && !ModuleStructure.IsPendingVideo(l));
+        // Same lessons the student sees counted (published units only; removed or hidden lessons don't count).
+        var counted = await CourseProgressMath.CountedLessonIdsAsync(curriculum, courseId, ct);
+        var totalLessons = counted.Count;
         var progress = await curriculum.GetProgressForCourseAsync(courseId, ct);
         var courseEnrollments = (await enrollments.GetAllAsync(ct)).Where(e => e.CourseId == courseId).ToList();
 
@@ -366,7 +368,7 @@ public class CurriculumService(
             var user = await users.GetByIdAsync(userId, ct);
             if (user is null) continue;
             var mine = progress.Where(p => p.UserId == userId).ToList();
-            var completed = mine.Count(p => p.Completed);
+            var completed = mine.Count(p => p.Completed && counted.Contains(p.LessonId));
             result.Add(new StudentCourseProgressDto(
                 userId,
                 user.FullName,
@@ -374,7 +376,7 @@ public class CurriculumService(
                 completed,
                 totalLessons,
                 Percent(completed, totalLessons),
-                mine.Sum(p => p.Stars),
+                mine.Where(p => counted.Contains(p.LessonId)).Sum(p => p.Stars),
                 mine.Sum(p => p.XpEarned),
                 mine.Count == 0 ? 0 : (int)Math.Round(mine.Average(p => p.BestScorePercent)),
                 mine.Count == 0 ? null : mine.Max(p => p.LastAttemptAtUtc),

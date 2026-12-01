@@ -274,6 +274,12 @@ public interface ICurriculumRepository
     Task DeleteModuleAsync(Guid id, CancellationToken ct = default);
 
     Task<IReadOnlyList<Lesson>> GetLessonsByCourseAsync(Guid courseId, CancellationToken ct = default);
+
+    /// <summary>
+    /// The course's lessons without their content: ids, unit/module, order, status, IsModuleVideo and the block
+    /// types and media links (enough to count lessons and spot module videos). Much less data than the full lessons.
+    /// </summary>
+    Task<IReadOnlyList<Lesson>> GetLessonOutlinesByCourseAsync(Guid courseId, CancellationToken ct = default);
     Task<IReadOnlyList<Lesson>> GetLessonsByUnitAsync(Guid unitId, CancellationToken ct = default);
     Task<Lesson?> GetLessonAsync(Guid id, CancellationToken ct = default);
     Task AddLessonAsync(Lesson lesson, CancellationToken ct = default);

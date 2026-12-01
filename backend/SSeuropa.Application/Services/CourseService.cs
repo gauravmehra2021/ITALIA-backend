@@ -119,9 +119,7 @@ public class CourseService
 
         var list = filtered.ToList();
         var page = list.Skip(query.Skip).Take(query.Take).ToList();
-        var dtos = new List<CourseDto>();
-        foreach (var c in page)
-            dtos.Add(await MapAsync(c, ct));
+        var dtos = await Common.Concurrent.MapAsync(page, c => MapAsync(c, ct));
 
         return new PagedResult<CourseDto>
         {
@@ -330,21 +328,21 @@ public class CourseService
 
     private async Task<CourseDto> MapAsync(Course c, CancellationToken ct)
     {
-        string? mentorName = null;
-        if (c.MentorId.HasValue)
-        {
-            var mentor = await _users.GetByIdAsync(c.MentorId.Value, ct);
-            mentorName = mentor?.FullName;
-        }
+        // Teacher, units and lessons are read side by side (one round trip instead of three).
+        var mentorTask = c.MentorId.HasValue ? _users.GetByIdAsync(c.MentorId.Value, ct) : Task.FromResult<User?>(null);
+        var unitsTask = _curriculum != null ? _curriculum.GetUnitsAsync(c.Id, ct) : Task.FromResult<IReadOnlyList<CourseUnit>>([]);
+        var lessonsTask = _curriculum != null ? _curriculum.GetLessonOutlinesByCourseAsync(c.Id, ct) : Task.FromResult<IReadOnlyList<Lesson>>([]);
+        await Task.WhenAll(mentorTask, unitsTask, lessonsTask);
+        var mentorName = (await mentorTask)?.FullName;
 
         // Real counts: curriculum units/lessons when present, otherwise legacy materials.
         int modulesCount, lessonsCount;
-        var units = _curriculum != null ? await _curriculum.GetUnitsAsync(c.Id, ct) : [];
+        var units = await unitsTask;
         if (units.Count > 0)
         {
             modulesCount = units.Count;
             // Module videos that have no video yet don't count as lessons.
-            lessonsCount = (await _curriculum!.GetLessonsByCourseAsync(c.Id, ct)).Count(l => !ModuleStructure.IsPendingVideo(l));
+            lessonsCount = (await lessonsTask).Count(l => !ModuleStructure.IsPendingVideo(l));
         }
         else
         {

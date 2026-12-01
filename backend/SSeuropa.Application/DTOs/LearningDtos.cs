@@ -109,6 +109,18 @@ public record CreateClassRequest(
     Guid? MentorId = null,
     string? MeetingUrl = null);
 
+/// <summary>
+/// Change a class (teacher ill, new time, new link). Only the fields sent are changed. With
+/// <see cref="NotifyStudents"/> the batch's students get a notification describing the change.
+/// </summary>
+public record UpdateClassRequest(
+    DateTime? ScheduledAtUtc = null,
+    int? DurationMinutes = null,
+    Guid? MentorId = null,
+    string? MeetingUrl = null,
+    string? Title = null,
+    bool NotifyStudents = true);
+
 public record EnrollmentDto(
     Guid Id,
     Guid UserId,

@@ -53,6 +53,20 @@ public class MongoCurriculumRepository(MongoDbContext db) : ICurriculumRepositor
     public async Task<IReadOnlyList<Lesson>> GetLessonsByCourseAsync(Guid courseId, CancellationToken ct = default) =>
         await db.Lessons.Find(l => l.CourseId == courseId).SortBy(l => l.Order).ToListAsync(ct);
 
+    public async Task<IReadOnlyList<Lesson>> GetLessonOutlinesByCourseAsync(Guid courseId, CancellationToken ct = default)
+    {
+        var outline = Builders<Lesson>.Projection
+            .Include(l => l.CourseId)
+            .Include(l => l.UnitId)
+            .Include(l => l.ModuleId)
+            .Include(l => l.Order)
+            .Include(l => l.Status)
+            .Include(l => l.IsModuleVideo)
+            .Include("Blocks.Type")
+            .Include("Blocks.MediaUrl");
+        return await db.Lessons.Find(l => l.CourseId == courseId).SortBy(l => l.Order).Project<Lesson>(outline).ToListAsync(ct);
+    }
+
     public async Task<IReadOnlyList<Lesson>> GetLessonsByUnitAsync(Guid unitId, CancellationToken ct = default) =>
         await db.Lessons.Find(l => l.UnitId == unitId).SortBy(l => l.Order).ToListAsync(ct);
 
@@ -180,6 +194,9 @@ public class InMemoryCurriculumRepository(InMemoryStore store) : ICurriculumRepo
 
     public Task<IReadOnlyList<Lesson>> GetLessonsByCourseAsync(Guid courseId, CancellationToken ct = default) =>
         List(store.Lessons.Where(l => l.CourseId == courseId).OrderBy(l => l.Order));
+
+    public Task<IReadOnlyList<Lesson>> GetLessonOutlinesByCourseAsync(Guid courseId, CancellationToken ct = default) =>
+        GetLessonsByCourseAsync(courseId, ct);
 
     public Task<IReadOnlyList<Lesson>> GetLessonsByUnitAsync(Guid unitId, CancellationToken ct = default) =>
         List(store.Lessons.Where(l => l.UnitId == unitId).OrderBy(l => l.Order));

@@ -20,6 +20,7 @@ public class ClassService
     private readonly IBatchRepository _batches;
     private readonly IAuditLogRepository _audit;
     private readonly ICurrentUserService _current;
+    private readonly NotificationService? _notifier;
 
     private const string DefaultMeetingUrl = "https://meet.google.com/uyj-tfhh-zsq";
 
@@ -30,8 +31,10 @@ public class ClassService
         IEnrollmentRepository enrollments,
         IBatchRepository batches,
         IAuditLogRepository audit,
-        ICurrentUserService current)
+        ICurrentUserService current,
+        NotificationService? notifier = null)
     {
+        _notifier = notifier;
         _classes = classes;
         _courses = courses;
         _users = users;
@@ -46,14 +49,17 @@ public class ClassService
     public async Task<IReadOnlyList<ClassSessionDto>> GetAllAsync(CancellationToken ct = default)
     {
         if (_current.UserId is not { } userId) throw new UnauthorizedAccessDomainException();
-        IEnumerable<ClassSession> items = await _classes.GetAllAsync(ct);
+        // Deleted classes are gone for everyone (the record stays in the database).
+        IEnumerable<ClassSession> items = (await _classes.GetAllAsync(ct)).Where(c => !c.IsDeleted);
 
         if (_current.Role == UserRole.User)
         {
-            // Students only see the classes meant for them (their batches), never other groups' meeting links.
+            // Students only see the classes meant for them (their batches), never other groups' meeting links,
+            // and not the past classes they removed from their own list.
             var me = await _users.GetByIdAsync(userId, ct) ?? throw new UnauthorizedAccessDomainException();
+            var hidden = (me.HiddenClassIds ?? []).ToHashSet();
             items = ClassAudience.ForStudent(items, me, await _enrollments.GetByUserAsync(userId, ct))
-                .Where(c => c.Status != ClassStatus.Cancelled);
+                .Where(c => c.Status != ClassStatus.Cancelled && !hidden.Contains(c.Id));
         }
         else if (_current.Role == UserRole.Mentor && _current.ModuleAccess(Common.TeamPermissions.Classes) != Common.AccessLevel.Full)
         {
@@ -112,26 +118,186 @@ public class ClassService
         return await MapAsync(session, ct);
     }
 
-    /// <summary>Cancels a class: it disappears for students and can't be joined. Teachers can cancel only their own classes.</summary>
+    /// <summary>
+    /// Cancels a class: it disappears for students, can't be joined, and the batch's students are told.
+    /// Teachers can cancel only their own classes.
+    /// </summary>
     public async Task<ClassSessionDto> CancelAsync(Guid classId, CancellationToken ct = default)
     {
-        if (!IsTeam || _current.UserId is not { } userId) throw new UnauthorizedAccessDomainException();
-        var session = await _classes.GetByIdAsync(classId, ct) ?? throw new NotFoundException("Class", classId);
-        if (_current.Role == UserRole.Mentor && session.MentorId != userId && _current.ModuleAccess(Common.TeamPermissions.Classes) != Common.AccessLevel.Full)
-            throw new UnauthorizedAccessDomainException("Teachers can cancel only their own classes.");
-        if (session.Status == ClassStatus.Completed)
+        var (session, userId) = await LoadForChangeAsync(classId, "cancel", ct);
+        if (session.Status == ClassStatus.Completed || HasEnded(session))
             throw new ValidationDomainException("This class has already taken place.");
+        if (session.Status == ClassStatus.Cancelled) return await MapAsync(session, ct);
 
         session.Status = ClassStatus.Cancelled;
         session.UpdatedAtUtc = DateTime.UtcNow;
         await _classes.UpdateAsync(session, ct);
         await _audit.AddAsync(new AuditLog { ActorUserId = userId, Action = "class_cancelled", Resource = "class", Details = $"Cancelled '{session.Title}'" }, ct);
+        await TellStudentsAsync(session, $"Class cancelled: {session.Title}",
+            $"The live class '{session.Title}' on {ItalyTime(session.ScheduledAtUtc)} is cancelled. We will tell you the new date.", "cancelled", ct);
         return await MapAsync(session, ct);
+    }
+
+    /// <summary>
+    /// Changes an upcoming class: new day/time, length, teacher (e.g. a substitute when the teacher is ill),
+    /// meeting link or title. The batch's students are told what changed.
+    /// </summary>
+    public async Task<ClassSessionDto> UpdateAsync(Guid classId, UpdateClassRequest request, CancellationToken ct = default)
+    {
+        var (session, userId) = await LoadForChangeAsync(classId, "change", ct);
+        if (session.Status == ClassStatus.Cancelled)
+            throw new ValidationDomainException("This class was cancelled. Schedule a new class instead.");
+        if (session.Status == ClassStatus.Completed || HasEnded(session))
+            throw new ValidationDomainException("This class has already taken place.");
+
+        var changes = new List<string>();
+        if (request.ScheduledAtUtc is { } when)
+        {
+            var utc = when.ToUniversalTime();
+            if (utc < DateTime.UtcNow.AddMinutes(-5))
+                throw new ValidationDomainException("Choose a time in the future.");
+            if (utc != session.ScheduledAtUtc)
+            {
+                changes.Add($"New time: {ItalyTime(utc)}");
+                session.ScheduledAtUtc = utc;
+            }
+        }
+        if (request.DurationMinutes is { } minutes && minutes != session.DurationMinutes)
+        {
+            if (minutes is < 15 or > 240) throw new ValidationDomainException("A class lasts between 15 and 240 minutes.");
+            changes.Add($"Length: {minutes} min");
+            session.DurationMinutes = minutes;
+        }
+        if (request.MentorId is { } mentorId && mentorId != Guid.Empty && mentorId != session.MentorId)
+        {
+            var mentor = await _users.GetByIdAsync(mentorId, ct);
+            if (mentor is null || mentor.IsDeleted || mentor.Role == UserRole.User)
+                throw new ValidationDomainException("Choose a teacher from your team.");
+            changes.Add($"Teacher: {mentor.FullName}");
+            session.MentorId = mentorId;
+        }
+        if (request.MeetingUrl is { } url && !string.IsNullOrWhiteSpace(url) && url.Trim() != session.MeetingUrl)
+        {
+            var link = url.Trim();
+            if (!Uri.TryCreate(link, UriKind.Absolute, out var parsed) || parsed.Scheme != Uri.UriSchemeHttps)
+                throw new ValidationDomainException("The meeting link must start with https://");
+            changes.Add("New meeting link");
+            session.MeetingUrl = link;
+        }
+        if (request.Title is { } title && !string.IsNullOrWhiteSpace(title) && title.Trim() != session.Title)
+        {
+            if (title.Trim().Length > 200) throw new ValidationDomainException("The title is too long.");
+            session.Title = title.Trim();
+        }
+
+        session.UpdatedAtUtc = DateTime.UtcNow;
+        await _classes.UpdateAsync(session, ct);
+        await _audit.AddAsync(new AuditLog
+        {
+            ActorUserId = userId, Action = "class_changed", Resource = "class",
+            Details = $"Changed '{session.Title}'{(changes.Count == 0 ? "" : ": " + string.Join("; ", changes))}"
+        }, ct);
+
+        if (request.NotifyStudents && changes.Count > 0)
+        {
+            // The time is said once: in the changes when it moved, otherwise at the end.
+            var timeMoved = changes.Any(c => c.StartsWith("New time", StringComparison.Ordinal));
+            var message = string.Join(" · ", changes) + (timeMoved ? "." : $". The class is on {ItalyTime(session.ScheduledAtUtc)}.");
+            await TellStudentsAsync(session, $"Class changed: {session.Title}", message, $"changed-{session.UpdatedAtUtc:O}", ct);
+        }
+        return await MapAsync(session, ct);
+    }
+
+    /// <summary>
+    /// Deletes a past or cancelled class for everyone (admin and students). The record is kept in the
+    /// database, only hidden. Upcoming classes are cancelled instead, so students are told.
+    /// </summary>
+    public async Task DeleteAsync(Guid classId, CancellationToken ct = default)
+    {
+        var (session, userId) = await LoadForChangeAsync(classId, "delete", ct);
+        if (session.Status != ClassStatus.Cancelled && !HasEnded(session) && session.Status != ClassStatus.Completed)
+            throw new ValidationDomainException("Only past or cancelled classes can be deleted. Cancel an upcoming class instead, so its students are told.");
+
+        session.IsDeleted = true;
+        session.DeletedAtUtc = DateTime.UtcNow;
+        await _classes.UpdateAsync(session, ct);
+        await _audit.AddAsync(new AuditLog { ActorUserId = userId, Action = "class_deleted", Resource = "class", Details = $"Deleted '{session.Title}' ({session.ScheduledAtUtc:yyyy-MM-dd HH:mm} UTC)" }, ct);
+    }
+
+    /// <summary>A student removes a past class from their own list only; other students and the team still see it.</summary>
+    public async Task HideForMeAsync(Guid classId, CancellationToken ct = default)
+    {
+        if (_current.UserId is not { } userId || _current.Role != UserRole.User) throw new UnauthorizedAccessDomainException();
+        var session = await _classes.GetByIdAsync(classId, ct);
+        if (session is null || session.IsDeleted) return;
+        if (session.Status != ClassStatus.Cancelled && session.Status != ClassStatus.Completed && !HasEnded(session))
+            throw new ValidationDomainException("Only past classes can be removed from your list.");
+
+        var me = await _users.GetByIdAsync(userId, ct) ?? throw new UnauthorizedAccessDomainException();
+        me.HiddenClassIds ??= [];
+        if (me.HiddenClassIds.Contains(classId)) return;
+        me.HiddenClassIds.Add(classId);
+        // Keep the list short: only classes that still exist matter.
+        if (me.HiddenClassIds.Count > 500) me.HiddenClassIds = me.HiddenClassIds.TakeLast(500).ToList();
+        await _users.UpdateAsync(me, ct);
+    }
+
+    private static bool HasEnded(ClassSession s) => s.ScheduledAtUtc.AddMinutes(s.DurationMinutes) <= DateTime.UtcNow;
+
+    /// <summary>The class, if this team member may change it (teachers: their own classes, unless they have full Classes access).</summary>
+    private async Task<(ClassSession Session, Guid UserId)> LoadForChangeAsync(Guid classId, string verb, CancellationToken ct)
+    {
+        if (!IsTeam || _current.UserId is not { } userId) throw new UnauthorizedAccessDomainException();
+        var session = await _classes.GetByIdAsync(classId, ct);
+        if (session is null || session.IsDeleted) throw new NotFoundException("Class", classId);
+        if (_current.Role == UserRole.Mentor && session.MentorId != userId && _current.ModuleAccess(Common.TeamPermissions.Classes) != Common.AccessLevel.Full)
+            throw new UnauthorizedAccessDomainException($"Teachers can {verb} only their own classes.");
+        return (session, userId);
+    }
+
+    /// <summary>Notification (bell, live and pop-up) to the class's students. Never blocks the change itself.</summary>
+    private async Task TellStudentsAsync(ClassSession session, string title, string message, string kind, CancellationToken ct)
+    {
+        if (_notifier is null) return;
+        try
+        {
+            var students = ClassAudience.Students(session, await _users.GetAllAsync(ct), await _enrollments.GetAllAsync(ct));
+            if (students.Count == 0) return;
+            var sender = _current.UserId is { } id ? await _users.GetByIdAsync(id, ct) : null;
+            await _notifier.SendAsync(new NotificationDraft(
+                title, message, NotificationType.Class,
+                RelatedEntityType: NotificationEvents.ClassEntity, RelatedEntityId: session.Id,
+                CourseId: session.CourseId == Guid.Empty ? null : session.CourseId,
+                SenderUserId: _current.UserId, SenderName: sender?.FullName,
+                DedupKey: $"class-{session.Id}-{kind}"),
+                students.Select(u => u.Id), ct);
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            // The class change is saved; a failed notification must not undo it.
+        }
+    }
+
+    private static readonly TimeZoneInfo Italy = FindItaly();
+
+    private static TimeZoneInfo FindItaly()
+    {
+        foreach (var id in new[] { "Europe/Rome", "W. Europe Standard Time" })
+            try { return TimeZoneInfo.FindSystemTimeZoneById(id); } catch (TimeZoneNotFoundException) { } catch (InvalidTimeZoneException) { }
+        return TimeZoneInfo.Utc;
+    }
+
+    /// <summary>"Wed 3 Dec, 19:00 (Italy time)" — classes are planned in Italian time.</summary>
+    private static string ItalyTime(DateTime utc)
+    {
+        var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), Italy);
+        return $"{local.ToString("ddd d MMM, HH:mm", System.Globalization.CultureInfo.InvariantCulture)} (Italy time)";
     }
 
     public async Task<ClassSessionDto> GetMeetingAccessAsync(Guid classId, CancellationToken ct = default)
     {
-        var session = await _classes.GetByIdAsync(classId, ct) ?? throw new NotFoundException("Class", classId);
+        var session = await _classes.GetByIdAsync(classId, ct);
+        if (session is null || session.IsDeleted) throw new NotFoundException("Class", classId);
         if (_current.UserId is not { } userId) throw new UnauthorizedAccessDomainException();
         if (IsTeam) return await MapAsync(session, ct);
 

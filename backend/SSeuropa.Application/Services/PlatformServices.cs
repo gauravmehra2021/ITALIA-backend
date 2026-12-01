@@ -595,7 +595,7 @@ public class DashboardService
         if (_current.UserId is null || _current.Role != UserRole.Mentor)
             throw new UnauthorizedAccessDomainException();
 
-        var classes = await _classes.GetByMentorAsync(_current.UserId.Value, ct);
+        var classes = (await _classes.GetByMentorAsync(_current.UserId.Value, ct)).Where(c => !c.IsDeleted).ToList();
         var courses = await _courses.GetAllAsync(ct);
         var mentorCourses = courses.Where(c => c.MentorId == _current.UserId).ToList();
         var enrollments = await _enrollments.GetAllAsync(ct);

@@ -217,7 +217,7 @@ public class MobileV1Controller(
 
     [HttpGet("courses")]
     [AllowAnonymous]
-    public async Task<ActionResult<IReadOnlyList<MobileCourseSummaryDto>>> GetCatalogue(CancellationToken ct)
+    public async Task<ActionResult<IReadOnlyList<MobileCourseSummaryDto>>> GetCatalogue([FromServices] ICurriculumRepository curriculum, CancellationToken ct)
     {
         var allCourses = await courseRepository.GetAllAsync(ct);
         var userId = currentUser.UserId;
@@ -237,15 +237,15 @@ public class MobileV1Controller(
         foreach (var c in published)
         {
             var isEnrolled = userEnrollments.ContainsKey(c.Id);
-            var materials = await materialRepository.GetByCourseAsync(c.Id, ct);
+            var (done, total, percent) = await RealProgressAsync(curriculum, userId, c.Id, ct);
             result.Add(new MobileCourseSummaryDto(
                 Id: c.Id.ToString(),
                 Title: c.Title,
                 Category: c.Language,
                 Level: c.Level.ToString(),
-                ProgressPercent: isEnrolled ? 35.0 : 0.0,
-                CompletedLessons: isEnrolled ? Math.Min(1, materials.Count) : 0,
-                TotalLessons: Math.Max(materials.Count, 4),
+                ProgressPercent: isEnrolled ? percent : 0.0,
+                CompletedLessons: isEnrolled ? done : 0,
+                TotalLessons: total,
                 AccentColor: "#0D5C75",
                 EnrollmentStatus: isEnrolled ? "enrolled" : "available",
                 Price: c.Price,
@@ -259,7 +259,7 @@ public class MobileV1Controller(
 
     [HttpGet("students/me/courses")]
     [Authorize]
-    public async Task<ActionResult<IReadOnlyList<MobileCourseSummaryDto>>> GetMyCourses(CancellationToken ct)
+    public async Task<ActionResult<IReadOnlyList<MobileCourseSummaryDto>>> GetMyCourses([FromServices] ICurriculumRepository curriculum, CancellationToken ct)
     {
         var user = await GetCurrentStudentUserAsync(ct);
         var enrollments = (await enrollmentRepository.GetByUserAsync(user.Id, ct))
@@ -269,16 +269,16 @@ public class MobileV1Controller(
         foreach (var e in enrollments)
         {
             var c = await courseRepository.GetByIdAsync(e.CourseId, ct);
-            if (c is null) continue;
-            var materials = await materialRepository.GetByCourseAsync(c.Id, ct);
+            if (c is null || c.IsDeleted) continue;
+            var (done, total, percent) = await RealProgressAsync(curriculum, user.Id, c.Id, ct);
             result.Add(new MobileCourseSummaryDto(
                 Id: c.Id.ToString(),
                 Title: c.Title,
                 Category: c.Language,
                 Level: c.Level.ToString(),
-                ProgressPercent: 42.0,
-                CompletedLessons: Math.Min(2, materials.Count),
-                TotalLessons: Math.Max(materials.Count, 3),
+                ProgressPercent: percent,
+                CompletedLessons: done,
+                TotalLessons: total,
                 AccentColor: "#0D5C75",
                 EnrollmentStatus: "enrolled",
                 Price: c.Price,
@@ -288,6 +288,18 @@ public class MobileV1Controller(
         }
 
         return Ok(result);
+    }
+
+    /// <summary>Real course progress, same rule as the student portal (completed lessons out of the lessons to do).</summary>
+    private static async Task<(int Done, int Total, double Percent)> RealProgressAsync(
+        ICurriculumRepository curriculum, Guid? userId, Guid courseId, CancellationToken ct)
+    {
+        var counted = await CourseProgressMath.CountedLessonIdsAsync(curriculum, courseId, ct);
+        if (userId is not { } id) return (0, counted.Count, 0);
+        var done = (await curriculum.GetProgressAsync(id, courseId, ct))
+            .Where(p => p.Completed && counted.Contains(p.LessonId))
+            .Select(p => p.LessonId).Distinct().Count();
+        return (done, counted.Count, CourseProgressMath.Percent(done, counted.Count));
     }
 
     [HttpPost("students/me/courses/{courseId}/enroll")]

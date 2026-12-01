@@ -147,7 +147,8 @@ public class StudentService(
     ICurrentUserService current,
     CourseAccessService access,
     ISessionRepository? sessions = null,
-    ITeamAccessCache? accessCache = null)
+    ITeamAccessCache? accessCache = null,
+    ICurriculumRepository? curriculum = null)
 {
     // The endpoints already check each person's Students / Batches permission; here any team member may act.
     private bool IsAdmin => current.IsInRole(UserRole.Admin, UserRole.SuperAdmin, UserRole.Staff, UserRole.Mentor);
@@ -176,19 +177,64 @@ public class StudentService(
         var allEnrollments = await enrollments.GetAllAsync(ct);
         var activeByUser = allEnrollments.Where(e => e.Status == EnrollmentStatus.Active)
             .GroupBy(e => e.UserId).ToDictionary(g => g.Key, g => g.Select(e => e.CourseId).ToHashSet());
-        var progressByUser = (await progress.GetAllAsync(ct))
-            .GroupBy(p => p.UserId).ToDictionary(g => g.Key, g => g.ToList());
+        var studentList = students.ToList();
+        var percentByUser = await AverageProgressAsync(studentList, activeByUser, ct);
 
-        return students
+        return studentList
             .OrderByDescending(u => u.CreatedAtUtc)
-            .Select(u =>
+            .Select(u => Map(u, BatchesOf(u, allBatches), (activeByUser.GetValueOrDefault(u.Id) ?? []).Count, percentByUser.GetValueOrDefault(u.Id)))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Average progress over the student's active courses, a course not started counting as 0%.
+    /// Worked out from the lessons now in each course (the same rule as the student portal), so adding
+    /// lessons later never leaves an old percentage behind.
+    /// </summary>
+    private async Task<Dictionary<Guid, int>> AverageProgressAsync(
+        List<User> students, Dictionary<Guid, HashSet<Guid>> activeByUser, CancellationToken ct)
+    {
+        var result = new Dictionary<Guid, int>();
+        if (curriculum is null)
+        {
+            // Fallback without the curriculum store: the saved course percentages.
+            var saved = (await progress.GetAllAsync(ct)).GroupBy(p => p.UserId).ToDictionary(g => g.Key, g => g.ToList());
+            foreach (var u in students)
             {
                 var active = activeByUser.GetValueOrDefault(u.Id) ?? [];
-                var records = (progressByUser.GetValueOrDefault(u.Id) ?? []).Where(p => active.Contains(p.CourseId)).ToList();
-                var percent = records.Count == 0 ? 0 : (int)Math.Round(records.Average(p => (double)p.CompletionPercent));
-                return Map(u, BatchesOf(u, allBatches), active.Count, percent);
-            })
-            .ToList();
+                if (active.Count == 0) continue;
+                var mine = (saved.GetValueOrDefault(u.Id) ?? []).Where(p => active.Contains(p.CourseId)).ToDictionary(p => p.CourseId, p => p.CompletionPercent);
+                result[u.Id] = (int)Math.Round(active.Average(c => (double)mine.GetValueOrDefault(c)));
+            }
+            return result;
+        }
+
+        var courseIds = students.SelectMany(u => activeByUser.GetValueOrDefault(u.Id) ?? []).Distinct().ToList();
+        // Per course: the lessons that count and who completed them. Courses are read side by side.
+        var perCourse = await Concurrent.MapAsync(courseIds, async courseId =>
+        {
+            var lessonsTask = CourseProgressMath.CountedLessonIdsAsync(curriculum, courseId, ct);
+            var progressTask = curriculum.GetProgressForCourseAsync(courseId, ct);
+            await Task.WhenAll(lessonsTask, progressTask);
+            var lessons = await lessonsTask;
+            var done = (await progressTask)
+                .Where(p => p.Completed && lessons.Contains(p.LessonId))
+                .GroupBy(p => p.UserId)
+                .ToDictionary(g => g.Key, g => g.Select(p => p.LessonId).Distinct().Count());
+            return (CourseId: courseId, Lessons: lessons, Done: done);
+        });
+        var counted = perCourse.ToDictionary(x => x.CourseId, x => x.Lessons);
+        var doneByCourse = perCourse.ToDictionary(x => x.CourseId, x => x.Done);
+
+        foreach (var u in students)
+        {
+            // Courses with no lessons yet don't pull the average down.
+            var active = (activeByUser.GetValueOrDefault(u.Id) ?? []).Where(c => counted.TryGetValue(c, out var l) && l.Count > 0).ToList();
+            if (active.Count == 0) continue;
+            result[u.Id] = (int)Math.Round(active.Average(c =>
+                (double)CourseProgressMath.Percent(doneByCourse[c].GetValueOrDefault(u.Id), counted[c].Count)));
+        }
+        return result;
     }
 
     public async Task<StudentPasswordResultDto> CreateStudentAsync(CreateStudentRequest request, CancellationToken ct = default)
@@ -199,11 +245,18 @@ public class StudentService(
             throw new ValidationDomainException("First name and email are required.");
         if (!emailAddress.Contains('@') || emailAddress.StartsWith('@') || emailAddress.EndsWith('@'))
             throw new ValidationDomainException("Enter a valid email address.");
-        if (await users.GetByEmailAsync(emailAddress, ct) is not null)
-            throw new ConflictException("An account with this email already exists.");
+        var existing = await users.GetByEmailAsync(emailAddress, ct);
+        if (existing is not null && existing.Role != UserRole.User)
+            throw new ConflictException("This email is used by a team member (Teacher / Staff / Admin), so it can't be a student account. Use another email.");
+        if (existing is not null && !existing.IsDeleted)
+            throw new ConflictException($"{(string.IsNullOrWhiteSpace(existing.FullName) ? "A student" : existing.FullName)} already has an account with this email. Search for them in the list.");
 
         var chosen = await ResolveBatchesAsync(request.BatchIds, request.BatchId, ct);
         var password = GeneratePassword();
+
+        if (existing is not null)
+            return await RestoreRemovedStudentAsync(existing, request, chosen, password, ct);
+
         var user = new User
         {
             Email = emailAddress,
@@ -225,6 +278,39 @@ public class StudentService(
         var names = NamesOf(chosen);
         await email.SendStudentWelcomeAsync(user.Email, user.FirstName, password, names, isReset: false, ct);
         await LogAsync("student_created", $"Created student {user.Email}{(names is null ? "" : $" in {names}")}", ct);
+
+        return new StudentPasswordResultDto(await GetDtoAsync(user, ct), password);
+    }
+
+    /// <summary>
+    /// "Add student" with the email of a removed student brings that account back (progress and history kept)
+    /// with the new details, batches and a new temporary password. Old sign-ins stay invalid.
+    /// </summary>
+    private async Task<StudentPasswordResultDto> RestoreRemovedStudentAsync(
+        User user, CreateStudentRequest request, List<Batch> chosen, string password, CancellationToken ct)
+    {
+        var phone = PhoneNumbers.Clean(request.PhoneNumber, requireCountryCode: false) ?? user.PhoneNumber;
+
+        user.IsDeleted = false;
+        user.DeletedAtUtc = null;
+        user.Status = AccountStatus.Active;
+        user.FirstName = request.FirstName.Trim();
+        user.LastName = (request.LastName ?? "").Trim();
+        user.PhoneNumber = phone;
+        user.PreferredLanguage = request.PreferredLanguage;
+        user.PasswordHash = hasher.Hash(password);
+        user.MustChangePassword = true;
+        user.AddedByStaff = true;
+        user.AwaitingLogin = false;
+        user.EmailVerified = true;
+        user.SetBatches(chosen.Select(b => b.Id));
+        await users.UpdateAsync(user, ct);
+        accessCache?.Invalidate(user.Id);
+        await access.SyncEnrollmentsAsync(user, ct);
+
+        var names = NamesOf(chosen);
+        await email.SendStudentWelcomeAsync(user.Email, user.FirstName, password, names, isReset: false, ct);
+        await LogAsync("student_restored", $"Restored removed student {user.Email}{(names is null ? "" : $" in {names}")} with a new temporary password", ct);
 
         return new StudentPasswordResultDto(await GetDtoAsync(user, ct), password);
     }
@@ -318,6 +404,26 @@ public class StudentService(
         user.Status = isActive ? AccountStatus.Active : AccountStatus.Suspended;
         await users.UpdateAsync(user, ct);
         await LogAsync(isActive ? "student_activated" : "student_suspended", $"{(isActive ? "Activated" : "Suspended")} student {user.Email}", ct);
+        return await GetDtoAsync(user, ct);
+    }
+
+    /// <summary>
+    /// The team confirmed the student's email (for example on the phone): marks it verified, so the
+    /// "Email not verified" label goes away. A suspended student stays suspended.
+    /// </summary>
+    public async Task<StudentDto> VerifyStudentEmailAsync(Guid id, CancellationToken ct = default)
+    {
+        EnsureCanManageStudents();
+        var user = await GetStudentAsync(id, ct);
+        if (user.IsDeleted) throw new ValidationDomainException("This student was removed.");
+        if (!user.EmailVerified || user.Status == AccountStatus.PendingVerification)
+        {
+            user.EmailVerified = true;
+            if (user.Status == AccountStatus.PendingVerification) user.Status = AccountStatus.Active;
+            user.UpdatedAtUtc = DateTime.UtcNow;
+            await users.UpdateAsync(user, ct);
+            await LogAsync("student_email_verified", $"Marked the email of {user.Email} as verified", ct);
+        }
         return await GetDtoAsync(user, ct);
     }
 
