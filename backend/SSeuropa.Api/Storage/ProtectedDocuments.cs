@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using SSeuropa.Application.Common;
 using SSeuropa.Application.Interfaces;
 using SSeuropa.Domain.Enums;
 
@@ -27,6 +28,12 @@ public sealed class ProtectedDocuments(IServiceScopeFactory scopes, IConfigurati
     public static string? Normalize(string? url)
     {
         if (string.IsNullOrWhiteSpace(url)) return null;
+        // Private S3 files keep their "s3:courses/…" reference.
+        if (MediaLinks.IsObjectRef(url))
+        {
+            var key = MediaLinks.KeyOf(url.Trim());
+            return MediaLinks.IsSafeKey(key) ? MediaLinks.ToRef(key) : null;
+        }
         var path = Uri.TryCreate(url, UriKind.Absolute, out var abs) && abs.Scheme.StartsWith("http") ? abs.AbsolutePath : url.Split('?', '#')[0];
         path = "/" + Uri.UnescapeDataString(path).TrimStart('/');
         return path.Contains("..", StringComparison.Ordinal) ? null : path;
@@ -45,6 +52,17 @@ public sealed class ProtectedDocuments(IServiceScopeFactory scopes, IConfigurati
         (await IndexAsync(ct)).TryGetValue(path, out var ids) ? ids : [];
 
     public void Invalidate() => _builtAtUtc = DateTime.MinValue;
+
+    /// <summary>
+    /// A study sheet added a moment ago is not in the cached index yet. Rebuild it (at most every few seconds)
+    /// and return true when a rebuild was allowed, so the caller can check again.
+    /// </summary>
+    public bool TryRefresh()
+    {
+        if (DateTime.UtcNow - _builtAtUtc < TimeSpan.FromSeconds(5)) return false;
+        _builtAtUtc = DateTime.MinValue;
+        return true;
+    }
 
     private async Task<Dictionary<string, HashSet<Guid>>> IndexAsync(CancellationToken ct)
     {

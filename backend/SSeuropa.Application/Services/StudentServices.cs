@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using SSeuropa.Application.Common;
 using SSeuropa.Application.DTOs;
 using SSeuropa.Application.Interfaces;
 using SSeuropa.Domain.Entities;
@@ -209,7 +210,7 @@ public class StudentService(
             PasswordHash = hasher.Hash(password),
             FirstName = request.FirstName.Trim(),
             LastName = (request.LastName ?? "").Trim(),
-            PhoneNumber = string.IsNullOrWhiteSpace(request.PhoneNumber) ? null : request.PhoneNumber.Trim(),
+            PhoneNumber = PhoneNumbers.Clean(request.PhoneNumber, requireCountryCode: false),
             PreferredLanguage = request.PreferredLanguage,
             Role = UserRole.User,
             Status = AccountStatus.Active,
@@ -241,9 +242,14 @@ public class StudentService(
         if (batchChanged && chosen.Count > 0 && WaitingForPayment(user))
             throw new ValidationDomainException(PaymentFirstMessage(user));
 
+        // An unchanged number stays exactly as saved (older numbers may have no country code).
+        var phone = string.Equals(request.PhoneNumber?.Trim(), user.PhoneNumber, StringComparison.Ordinal)
+            ? user.PhoneNumber
+            : PhoneNumbers.Clean(request.PhoneNumber, requireCountryCode: false);
+
         user.FirstName = request.FirstName.Trim();
         user.LastName = (request.LastName ?? "").Trim();
-        user.PhoneNumber = string.IsNullOrWhiteSpace(request.PhoneNumber) ? null : request.PhoneNumber.Trim();
+        user.PhoneNumber = phone;
         if (request.PreferredLanguage.HasValue) user.PreferredLanguage = request.PreferredLanguage.Value;
         user.SetBatches(chosen.Select(b => b.Id));
         await users.UpdateAsync(user, ct);
@@ -394,7 +400,7 @@ public class StudentService(
 
             if (existing.AllBatchIds().Count == 0) existing.AwaitingLogin = true;
             if (string.IsNullOrWhiteSpace(existing.PhoneNumber) && !string.IsNullOrWhiteSpace(enquiry.Phone))
-                existing.PhoneNumber = enquiry.Phone.Trim();
+                existing.PhoneNumber = PhoneNumbers.FromEnquiry(enquiry.Phone);
             await users.UpdateAsync(existing, ct);
             await LogAsync("student_linked_to_enquiry", $"Paid enquiry linked to existing student {existing.Email}", ct);
             return existing.Id;
@@ -409,7 +415,7 @@ public class StudentService(
             PasswordHash = hasher.Hash(GeneratePassword()),
             FirstName = space > 0 ? name[..space] : (name.Length > 0 ? name : emailAddress.Split('@')[0]),
             LastName = space > 0 ? name[(space + 1)..].Trim() : "",
-            PhoneNumber = string.IsNullOrWhiteSpace(enquiry.Phone) ? null : enquiry.Phone.Trim(),
+            PhoneNumber = PhoneNumbers.FromEnquiry(enquiry.Phone),
             PreferredLanguage = Enum.TryParse<PreferredLanguage>(enquiry.PreferredLanguage, true, out var lang) ? lang : PreferredLanguage.English,
             Role = UserRole.User,
             Status = AccountStatus.Active,

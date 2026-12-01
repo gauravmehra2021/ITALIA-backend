@@ -44,11 +44,22 @@ public interface IAwsS3Service
         TimeSpan ttl,
         CancellationToken ct = default);
 
+    Task UploadAsync(
+        string objectKey,
+        Stream content,
+        string contentType,
+        CancellationToken ct = default);
+
     Task<bool> DeleteObjectAsync(
         string objectKey,
         CancellationToken ct = default);
 
     Task<bool> DoesObjectExistAsync(
+        string objectKey,
+        CancellationToken ct = default);
+
+    /// <summary>Opens a private object for streaming through the API (caller disposes the stream).</summary>
+    Task<(Stream Stream, string ContentType)?> TryOpenReadAsync(
         string objectKey,
         CancellationToken ct = default);
 }

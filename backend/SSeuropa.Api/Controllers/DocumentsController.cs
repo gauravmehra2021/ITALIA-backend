@@ -22,22 +22,37 @@ public class DocumentsController(ProtectedDocuments documents, IWebHostEnvironme
     [HttpPost("link")]
     [Authorize]
     public async Task<ActionResult<ApiResponse<LinkResponse>>> Link(
-        [FromBody] LinkRequest request, [FromServices] ICurrentUserService current, [FromServices] CourseAccessService access, CancellationToken ct)
+        [FromBody] LinkRequest request, [FromServices] ICurrentUserService current, [FromServices] CourseAccessService access,
+        [FromServices] IAwsS3Service storage, CancellationToken ct)
     {
         var path = ProtectedDocuments.Normalize(request.Url);
-        if (path is null || documents.FileFor(path, env) is null)
+        var inS3 = path is not null && MediaLinks.IsObjectRef(path);
+        if (path is null
+            || (inS3
+                ? !path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) || !await storage.DoesObjectExistAsync(MediaLinks.KeyOf(path), ct)
+                : documents.FileFor(path, env) is null))
             return NotFound(ApiResponse<LinkResponse>.Fail("Document not found."));
 
         var team = current.IsInRole(UserRole.Admin, UserRole.SuperAdmin, UserRole.Staff, UserRole.Mentor);
         if (!team)
         {
-            var allowed = false;
-            foreach (var courseId in await documents.CoursesUsingAsync(path, ct))
-                if (await access.CanSeeAsync(current.UserId!.Value, courseId, ct)) { allowed = true; break; }
+            async Task<bool> AllowedAsync()
+            {
+                foreach (var courseId in await documents.CoursesUsingAsync(path, ct))
+                    if (await access.CanSeeAsync(current.UserId!.Value, courseId, ct)) return true;
+                return false;
+            }
+            // A sheet the team added a moment ago may not be in the cached index yet: look once more.
+            var allowed = await AllowedAsync() || (documents.TryRefresh() && await AllowedAsync());
             if (!allowed) return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<LinkResponse>.Fail("This document belongs to a course you can't open."));
         }
 
-        return Ok(ApiResponse<LinkResponse>.Ok(new LinkResponse(documents.SignedLink(path), DateTime.UtcNow.Add(ProtectedDocuments.LinkLifetime))));
+        var link = inS3
+            ? await storage.GeneratePresignedDownloadUrlAsync(MediaLinks.KeyOf(path), ProtectedDocuments.LinkLifetime, ct)
+            : documents.SignedLink(path);
+        if (string.IsNullOrWhiteSpace(link))
+            return NotFound(ApiResponse<LinkResponse>.Fail("Document not found."));
+        return Ok(ApiResponse<LinkResponse>.Ok(new LinkResponse(link, DateTime.UtcNow.Add(ProtectedDocuments.LinkLifetime))));
     }
 
     /// <summary>The PDF behind a signed link: shown in the page, never cached.</summary>

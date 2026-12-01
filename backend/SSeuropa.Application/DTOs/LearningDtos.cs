@@ -309,7 +309,7 @@ public record UpdateUserStatusRequest(bool IsActive);
 
 public record UpdateUserRoleRequest(UserRole Role);
 
-public record FileUploadResponse(string Url, string FileName, long FileSize, string ContentType);
+public record FileUploadResponse(string Url, string FileName, long FileSize, string ContentType, string? ObjectKey = null, string? AccessUrl = null);
 
 public record CreateUserByAdminRequest(
     string Email,

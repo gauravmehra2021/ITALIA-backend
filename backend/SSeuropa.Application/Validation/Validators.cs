@@ -11,6 +11,15 @@ public class RegisterRequestValidator : AbstractValidator<RegisterRequest>
         RuleFor(x => x.Password).NotEmpty().MinimumLength(8);
         RuleFor(x => x.FirstName).NotEmpty().MaximumLength(80);
         RuleFor(x => x.LastName).NotEmpty().MaximumLength(80);
+        RuleFor(x => x.PhoneNumber)
+            .NotEmpty().WithMessage("Enter your mobile number (WhatsApp) with its country code.")
+            .Must(IsInternationalNumber).WithMessage("Enter a valid mobile number with its country code, for example +39 333 1234567.");
+    }
+
+    private static bool IsInternationalNumber(string? value)
+    {
+        try { return Common.PhoneNumbers.Clean(value, requireCountryCode: true) is not null; }
+        catch (Domain.Exceptions.ValidationDomainException) { return false; }
     }
 }
 

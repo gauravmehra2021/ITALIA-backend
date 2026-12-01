@@ -125,7 +125,9 @@ public class TeamRolesTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task DemoLogin_IsDisabled_OutsideDevelopment()
     {
-        using var prod = _factory.WithWebHostBuilder(b => b.UseEnvironment("Production")).CreateClient();
+        using var prod = _factory.WithWebHostBuilder(b => b
+            .UseEnvironment("Production")
+            .UseSetting("Jwt:Key", "test-production-signing-key-not-a-real-secret-0123456789")).CreateClient();
 
         var res = await prod.PostAsJsonAsync("/api/auth/demo-login", new
         {

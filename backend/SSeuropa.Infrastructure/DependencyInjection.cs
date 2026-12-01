@@ -58,7 +58,10 @@ public static class DependencyInjection
                     ValidIssuer = configuration["Jwt:Issuer"] ?? "SSeuropa",
                     ValidAudience = configuration["Jwt:Audience"] ?? "SSeuropa.Web",
                     IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key)),
-                    ClockSkew = TimeSpan.FromMinutes(1)
+                    ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
+                    ClockSkew = TimeSpan.FromMinutes(1),
+                    RequireSignedTokens = true,
+                    RequireExpirationTime = true
                 };
             });
 

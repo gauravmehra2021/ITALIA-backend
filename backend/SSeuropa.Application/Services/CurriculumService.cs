@@ -1,3 +1,4 @@
+using SSeuropa.Application.Common;
 using SSeuropa.Application.DTOs;
 using SSeuropa.Application.Interfaces;
 using SSeuropa.Domain.Entities;
@@ -22,7 +23,9 @@ public class CurriculumService(
     ICurrentUserService current,
     CourseService courseService,
     CourseAccessService access,
-    NotificationEvents events)
+    NotificationEvents events,
+    IAwsS3Service media,
+    IPlaybackUrlSigner playback)
 {
     // Stars from a lesson score. 50% is the pass mark.
     public static int StarsFor(int scorePercent) => scorePercent switch
@@ -455,6 +458,24 @@ public class CurriculumService(
                 modules: moduleDtos);
         }).ToList();
 
+        if (!IsStaff)
+        {
+            for (var i = 0; i < unitDtos.Count; i++)
+            {
+                var unit = unitDtos[i];
+                var signedModules = new List<ModuleDto>();
+                foreach (var module in unit.Modules ?? [])
+                    signedModules.Add(module with { ImageUrl = await PresentAsync(module.ImageUrl, ct) });
+                // PdfUrl stays as stored: study sheets open only through /api/documents/link
+                // (access check, 10-minute link, no download), for /uploads, /content and s3: files alike.
+                unitDtos[i] = unit with
+                {
+                    ImageUrl = await PresentAsync(unit.ImageUrl, ct),
+                    Modules = signedModules
+                };
+            }
+        }
+
         var requiredLessons = Required(lessons);
         var completedCount = requiredLessons.Count(Done);
         var next = requiredLessons.FirstOrDefault(l => !Done(l));
@@ -736,9 +757,12 @@ public class CurriculumService(
 
         var module = l.ModuleId is { } moduleId ? await curriculum.GetModuleAsync(moduleId, ct) : null;
 
+        var blocks = IsStaff ? l.Blocks : await PresentBlocksAsync(l.Blocks, ct);
+        var exercises = IsStaff ? l.Exercises : await PresentExercisesAsync(l.Exercises, ct);
+
         return new LessonDto(
             l.Id, l.CourseId, l.UnitId, unit?.Title ?? string.Empty, l.Order, l.Title, l.TitleIt, l.Kind, l.Summary,
-            l.EstimatedMinutes, l.XpReward, l.Status, l.IsFreePreview, l.Blocks, l.Exercises, l.Homework,
+            l.EstimatedMinutes, l.XpReward, l.Status, l.IsFreePreview, blocks, exercises, l.Homework,
             previous,
             next,
             p?.Stars, p?.BestScorePercent, p?.Completed,
@@ -770,7 +794,7 @@ public class CurriculumService(
         module.Title = r.Title.Trim();
         module.TitleIt = r.TitleIt?.Trim() ?? string.Empty;
         module.Description = r.Description?.Trim() ?? string.Empty;
-        module.ImageUrl = Blank(r.ImageUrl);
+        module.ImageUrl = MediaLinks.KeepStored(module.ImageUrl, Blank(r.ImageUrl));
         if (r.IsTest.HasValue) module.IsTest = r.IsTest.Value;
     }
 
@@ -780,8 +804,8 @@ public class CurriculumService(
         unit.TitleIt = r.TitleIt?.Trim() ?? string.Empty;
         unit.Description = r.Description?.Trim() ?? string.Empty;
         unit.CanDo = (r.CanDo ?? []).Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
-        unit.ImageUrl = Blank(r.ImageUrl);
-        unit.PdfUrl = Blank(r.PdfUrl);
+        unit.ImageUrl = MediaLinks.KeepStored(unit.ImageUrl, Blank(r.ImageUrl));
+        unit.PdfUrl = MediaLinks.KeepStored(unit.PdfUrl, Blank(r.PdfUrl));
         unit.LiveClassFocus = Blank(r.LiveClassFocus);
         unit.Status = r.Status;
         if (r.Order is > 0) unit.Order = r.Order.Value;
@@ -798,7 +822,7 @@ public class CurriculumService(
         lesson.XpReward = Math.Clamp(r.XpReward, 0, 500);
         lesson.Status = r.Status;
         lesson.IsFreePreview = r.IsFreePreview;
-        lesson.Blocks = r.Blocks ?? [];
+        lesson.Blocks = KeepBlockMedia(lesson.Blocks, r.Blocks ?? []);
         lesson.Exercises = r.Exercises ?? [];
         lesson.Homework = Blank(r.Homework);
         if (r.Order is > 0) lesson.Order = r.Order.Value;
@@ -865,4 +889,108 @@ public class CurriculumService(
     private static string? Blank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
 
     private static int Percent(int part, int total) => total == 0 ? 0 : (int)Math.Round(part * 100.0 / total);
+
+    private async Task<string?> PresentAsync(string? value, CancellationToken ct)
+    {
+        var presented = await MediaLinks.PresentAsync(media, value, ct);
+        return playback.Sign(presented);
+    }
+
+    private static List<LessonBlock> KeepBlockMedia(List<LessonBlock> current, List<LessonBlock> incoming)
+    {
+        var previous = current.ToDictionary(b => b.Id);
+        foreach (var block in incoming)
+        {
+            if (!previous.TryGetValue(block.Id, out var old)) continue;
+            block.MediaUrl = MediaLinks.KeepStored(old.MediaUrl, block.MediaUrl);
+            for (var i = 0; i < block.Items.Count && i < old.Items.Count; i++)
+            {
+                block.Items[i].ImageUrl = MediaLinks.KeepStored(old.Items[i].ImageUrl, block.Items[i].ImageUrl);
+                block.Items[i].AudioUrl = MediaLinks.KeepStored(old.Items[i].AudioUrl, block.Items[i].AudioUrl);
+            }
+            for (var i = 0; i < block.Lines.Count && i < old.Lines.Count; i++)
+                block.Lines[i].AudioUrl = MediaLinks.KeepStored(old.Lines[i].AudioUrl, block.Lines[i].AudioUrl);
+        }
+        return incoming;
+    }
+
+    private async Task<List<LessonBlock>> PresentBlocksAsync(List<LessonBlock> blocks, CancellationToken ct)
+    {
+        var copy = new List<LessonBlock>(blocks.Count);
+        foreach (var block in blocks)
+        {
+            var items = new List<VocabularyItem>(block.Items.Count);
+            foreach (var item in block.Items)
+            {
+                items.Add(new VocabularyItem
+                {
+                    Id = item.Id,
+                    Italian = item.Italian,
+                    English = item.English,
+                    Punjabi = item.Punjabi,
+                    Pronunciation = item.Pronunciation,
+                    ImageUrl = await PresentAsync(item.ImageUrl, ct),
+                    AudioUrl = await PresentAsync(item.AudioUrl, ct),
+                    Example = item.Example,
+                    ExampleEnglish = item.ExampleEnglish
+                });
+            }
+
+            var lines = new List<DialogueLine>(block.Lines.Count);
+            foreach (var line in block.Lines)
+            {
+                lines.Add(new DialogueLine
+                {
+                    Speaker = line.Speaker,
+                    Italian = line.Italian,
+                    English = line.English,
+                    Punjabi = line.Punjabi,
+                    AudioUrl = await PresentAsync(line.AudioUrl, ct),
+                    IsLearner = line.IsLearner,
+                    Replies = line.Replies
+                });
+            }
+
+            copy.Add(new LessonBlock
+            {
+                Id = block.Id,
+                Type = block.Type,
+                Title = block.Title,
+                Body = block.Body,
+                // PDF blocks keep the stored value: the student app opens them through /api/documents/link.
+                MediaUrl = block.Type == LessonBlockType.Pdf ? block.MediaUrl : await PresentAsync(block.MediaUrl, ct),
+                Caption = block.Caption,
+                Items = items,
+                Lines = lines,
+                Table = block.Table
+            });
+        }
+        return copy;
+    }
+
+    private async Task<List<LessonExercise>> PresentExercisesAsync(List<LessonExercise> exercises, CancellationToken ct)
+    {
+        var copy = new List<LessonExercise>(exercises.Count);
+        foreach (var exercise in exercises)
+        {
+            var options = new List<ExerciseOption>(exercise.Options.Count);
+            foreach (var option in exercise.Options)
+                options.Add(new ExerciseOption { Text = option.Text, ImageUrl = await PresentAsync(option.ImageUrl, ct) });
+
+            copy.Add(new LessonExercise
+            {
+                Id = exercise.Id,
+                Type = exercise.Type,
+                Prompt = exercise.Prompt,
+                Italian = exercise.Italian,
+                ImageUrl = await PresentAsync(exercise.ImageUrl, ct),
+                Options = options,
+                CorrectIndex = exercise.CorrectIndex,
+                Answer = exercise.Answer,
+                Pairs = exercise.Pairs,
+                Explanation = exercise.Explanation
+            });
+        }
+        return copy;
+    }
 }

@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using SSeuropa.Application.DTOs;
 using SSeuropa.Application.Interfaces;
 using SSeuropa.Domain.Entities;
@@ -17,6 +19,7 @@ public class AuthService
     private readonly IAuditLogRepository _audit;
     private readonly IEmailService? _emailService;
     private readonly Common.AuthOptions _options;
+    private readonly ITeamAccessCache? _accessCache;
 
     public AuthService(
         IUserRepository users,
@@ -27,8 +30,10 @@ public class AuthService
         IOtpService otpService,
         IAuditLogRepository audit,
         IEmailService? emailService = null,
-        Common.AuthOptions? options = null)
+        Common.AuthOptions? options = null,
+        ITeamAccessCache? accessCache = null)
     {
+        _accessCache = accessCache;
         _users = users;
         _sessions = sessions;
         _otps = otps;
@@ -52,6 +57,8 @@ public class AuthService
             PasswordHash = _hasher.Hash(request.Password),
             FirstName = request.FirstName.Trim(),
             LastName = request.LastName.Trim(),
+            // The API requires it (RegisterRequestValidator); stored as "+code number".
+            PhoneNumber = Common.PhoneNumbers.Clean(request.PhoneNumber, requireCountryCode: false),
             PreferredLanguage = request.PreferredLanguage,
             Role = UserRole.User,
             Status = AccountStatus.PendingVerification,
@@ -73,11 +80,17 @@ public class AuthService
 
     public async Task<AuthResponse> LoginAsync(LoginRequest request, CancellationToken ct = default)
     {
-        var user = await _users.GetByEmailAsync(request.Email.Trim().ToLowerInvariant(), ct)
-            ?? throw new UnauthorizedAccessDomainException("Invalid email or password.");
-
-        if (!_hasher.Verify(request.Password, user.PasswordHash))
+        var user = await _users.GetByEmailAsync(request.Email.Trim().ToLowerInvariant(), ct);
+        if (user is null || !_hasher.Verify(request.Password, user.PasswordHash))
+        {
+            await _audit.AddAsync(new AuditLog
+            {
+                Action = "login_failed",
+                Resource = "auth",
+                Details = "Rejected login"
+            }, ct);
             throw new UnauthorizedAccessDomainException("Invalid email or password.");
+        }
 
         if (user.IsDeleted || user.Status == AccountStatus.Suspended || user.Status == AccountStatus.Disabled)
             throw new UnauthorizedAccessDomainException("Account is deactivated or suspended. Please contact administrator.");
@@ -118,7 +131,7 @@ public class AuthService
         if (challenge.IsUsed || challenge.ExpiresAtUtc < DateTime.UtcNow)
             throw new ValidationDomainException("OTP has expired or already been used.");
 
-        if (!string.Equals(challenge.Code, request.Code, StringComparison.Ordinal))
+        if (!FixedEquals(challenge.Code, request.Code))
             throw new ValidationDomainException("Invalid OTP code.");
 
         challenge.IsUsed = true;
@@ -167,7 +180,7 @@ public class AuthService
         if (challenge.IsUsed || challenge.ExpiresAtUtc < DateTime.UtcNow)
             throw new ValidationDomainException("OTP has expired or already been used.");
 
-        if (!string.Equals(challenge.Code, code.Trim(), StringComparison.Ordinal) && !IsDemoCode(code))
+        if (!FixedEquals(challenge.Code, code.Trim()) && !IsDemoCode(code))
             throw new ValidationDomainException("Invalid OTP code.");
 
         challenge.IsUsed = true;
@@ -196,22 +209,26 @@ public class AuthService
 
     public async Task<MobileRefreshTokensDto> RefreshTokensAsync(string refreshToken, CancellationToken ct = default)
     {
-        var allUsers = await _users.GetAllAsync(ct);
-        foreach (var user in allUsers)
-        {
-            var sessions = await _sessions.GetByUserAsync(user.Id, ct);
-            var session = sessions.FirstOrDefault(s => s.RefreshToken == refreshToken && !s.IsRevoked && s.ExpiresAtUtc > DateTime.UtcNow);
-            if (session is not null)
-            {
-                var newAccess = _jwt.CreateAccessToken(user, out _);
-                var newRefresh = _jwt.CreateRefreshToken();
-                session.RefreshToken = newRefresh;
-                session.ExpiresAtUtc = DateTime.UtcNow.AddDays(7);
-                await _sessions.UpdateAsync(session, ct);
-                return new MobileRefreshTokensDto(newAccess, newRefresh);
-            }
-        }
-        throw new UnauthorizedAccessDomainException("Invalid or expired refresh token.");
+        if (string.IsNullOrWhiteSpace(refreshToken))
+            throw new UnauthorizedAccessDomainException("Invalid or expired refresh token.");
+
+        var session = await _sessions.GetByRefreshTokenAsync(HashToken(refreshToken), ct)
+                      ?? await _sessions.GetByRefreshTokenAsync(refreshToken, ct);
+        if (session is null || session.IsRevoked || session.ExpiresAtUtc <= DateTime.UtcNow)
+            throw new UnauthorizedAccessDomainException("Invalid or expired refresh token.");
+
+        var user = await _users.GetByIdAsync(session.UserId, ct);
+        if (user is null || user.IsDeleted || user.Status is AccountStatus.Suspended or AccountStatus.Disabled)
+            throw new UnauthorizedAccessDomainException("Invalid or expired refresh token.");
+        if (user.AccessRevokedAtUtc is { } revoked && session.CreatedAtUtc < revoked)
+            throw new UnauthorizedAccessDomainException("Invalid or expired refresh token.");
+
+        var newAccess = _jwt.CreateAccessToken(user, out _);
+        var newRefresh = _jwt.CreateRefreshToken();
+        session.RefreshToken = HashToken(newRefresh);
+        session.ExpiresAtUtc = DateTime.UtcNow.AddDays(7);
+        await _sessions.UpdateAsync(session, ct);
+        return new MobileRefreshTokensDto(newAccess, newRefresh);
     }
 
     public async Task<MobileAuthChallengeDto> RegisterMobileAsync(MobileRegisterRequest request, CancellationToken ct = default)
@@ -228,12 +245,16 @@ public class AuthService
             preferredLang = parsedLang;
         }
 
+        // Checked before the account is created, so a wrong number never leaves a half-made account.
+        var phone = Common.PhoneNumbers.Clean(request.PhoneNumber, requireCountryCode: !string.IsNullOrWhiteSpace(request.PhoneNumber));
+
         var user = new User
         {
             Email = normalizedEmail,
             PasswordHash = _hasher.Hash(request.Password),
             FirstName = request.FirstName.Trim(),
             LastName = request.LastName.Trim(),
+            PhoneNumber = phone,
             PreferredLanguage = preferredLang,
             Role = UserRole.User,
             Status = AccountStatus.Active,
@@ -283,11 +304,16 @@ public class AuthService
         var challenge = await _otps.GetByIdAsync(otpId, ct)
             ?? throw new ValidationDomainException("Challenge not found or expired.");
 
+        if (challenge.Purpose is not ("forgot_password" or "reset_password"))
+            throw new ValidationDomainException("Invalid verification code.");
+
         if (challenge.IsUsed || challenge.ExpiresAtUtc < DateTime.UtcNow)
             throw new ValidationDomainException("Verification code has expired or already been used.");
 
-        if (!string.Equals(challenge.Code, code.Trim(), StringComparison.Ordinal) && !IsDemoCode(code))
+        if (!FixedEquals(challenge.Code, code.Trim()) && !IsDemoCode(code))
             throw new ValidationDomainException("Invalid verification code.");
+
+        ValidateNewPassword(newPassword);
 
         challenge.IsUsed = true;
         challenge.UsedAtUtc = DateTime.UtcNow;
@@ -297,7 +323,10 @@ public class AuthService
             ?? throw new NotFoundException("User", challenge.UserId);
 
         user.PasswordHash = _hasher.Hash(newPassword);
+        user.AccessRevokedAtUtc = DateTime.UtcNow;
+        user.MustChangePassword = false;
         await _users.UpdateAsync(user, ct);
+        _accessCache?.Invalidate(user.Id);
 
         var sessions = await _sessions.GetByUserAsync(user.Id, ct);
         foreach (var session in sessions.Where(s => !s.IsRevoked))
@@ -317,23 +346,29 @@ public class AuthService
     }
 
     /// <summary>Signed-in user replaces their password (required after a temporary password from the team).</summary>
-    public async Task<UserDto> ChangePasswordAsync(Guid userId, ChangePasswordRequest request, CancellationToken ct = default)
+    public async Task<UserDto> ChangePasswordAsync(Guid userId, ChangePasswordRequest request, CancellationToken ct = default, DateTime? sessionIssuedAtUtc = null)
     {
         var user = await _users.GetByIdAsync(userId, ct) ?? throw new NotFoundException("User", userId);
         if (!_hasher.Verify(request.CurrentPassword ?? "", user.PasswordHash))
             throw new ValidationDomainException("Your current password is not correct.");
 
         var next = request.NewPassword ?? "";
-        if (next.Length < 8)
-            throw new ValidationDomainException("The new password must be at least 8 characters.");
-        if (!next.Any(char.IsLetter) || !next.Any(char.IsDigit))
-            throw new ValidationDomainException("The new password must contain letters and at least one number.");
+        ValidateNewPassword(next);
         if (_hasher.Verify(next, user.PasswordHash))
             throw new ValidationDomainException("Choose a password different from your current one.");
 
         user.PasswordHash = _hasher.Hash(next);
         user.MustChangePassword = false;
+        // Older sign-in tokens stop working. This session's token was issued at sessionIssuedAtUtc, so it stays valid.
+        user.AccessRevokedAtUtc = (sessionIssuedAtUtc ?? DateTime.UtcNow).AddSeconds(-1);
         await _users.UpdateAsync(user, ct);
+        _accessCache?.Invalidate(user.Id);
+        foreach (var session in (await _sessions.GetByUserAsync(userId, ct)).Where(s => !s.IsRevoked))
+        {
+            session.IsRevoked = true;
+            session.RevokedAtUtc = DateTime.UtcNow;
+            await _sessions.UpdateAsync(session, ct);
+        }
         await _audit.AddAsync(new AuditLog
         {
             ActorUserId = user.Id,
@@ -346,18 +381,27 @@ public class AuthService
 
     public async Task LogoutAsync(Guid userId, CancellationToken ct = default)
     {
-        var session = await _sessions.GetActiveByUserAsync(userId, ct);
-        if (session is null) return;
+        var user = await _users.GetByIdAsync(userId, ct);
+        if (user is not null)
+        {
+            user.AccessRevokedAtUtc = DateTime.UtcNow;
+            await _users.UpdateAsync(user, ct);
+            _accessCache?.Invalidate(user.Id);
+        }
 
-        session.IsRevoked = true;
-        session.RevokedAtUtc = DateTime.UtcNow;
-        await _sessions.UpdateAsync(session, ct);
+        foreach (var session in (await _sessions.GetByUserAsync(userId, ct)).Where(s => !s.IsRevoked))
+        {
+            session.IsRevoked = true;
+            session.RevokedAtUtc = DateTime.UtcNow;
+            await _sessions.UpdateAsync(session, ct);
+        }
+
         await _audit.AddAsync(new AuditLog
         {
             ActorUserId = userId,
             Action = "logout",
             Resource = "session",
-            Details = $"Revoked session {session.Id}"
+            Details = "Signed out"
         }, ct);
     }
 
@@ -408,7 +452,7 @@ public class AuthService
             UserId = user.Id,
             DeviceId = deviceId,
             DeviceName = deviceName,
-            RefreshToken = refresh,
+            RefreshToken = HashToken(refresh),
             ExpiresAtUtc = DateTime.UtcNow.AddDays(7),
             IsFirstDevice = isFirst
         };
@@ -497,7 +541,25 @@ public class AuthService
 
     /// <summary>The demo code works only where Auth:AllowDemoOtp is on (local development and tests), never live.</summary>
     private bool IsDemoCode(string code) =>
-        _options.AllowDemoOtp && string.Equals(Common.AuthOptions.DemoCode, code.Trim(), StringComparison.Ordinal);
+        _options.AllowDemoOtp && FixedEquals(Common.AuthOptions.DemoCode, code.Trim());
+
+    private static void ValidateNewPassword(string password)
+    {
+        if (password.Length < 8)
+            throw new ValidationDomainException("The new password must be at least 8 characters.");
+        if (!password.Any(char.IsLetter) || !password.Any(char.IsDigit))
+            throw new ValidationDomainException("The new password must contain letters and at least one number.");
+    }
+
+    private static bool FixedEquals(string left, string right)
+    {
+        var a = Encoding.UTF8.GetBytes(left);
+        var b = Encoding.UTF8.GetBytes(right);
+        return a.Length == b.Length && CryptographicOperations.FixedTimeEquals(a, b);
+    }
+
+    private static string HashToken(string token) =>
+        Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
     private static bool IsPanelRole(UserRole role) =>
         role is UserRole.SuperAdmin or UserRole.Admin or UserRole.Staff or UserRole.Mentor;
 }

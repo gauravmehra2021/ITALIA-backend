@@ -44,7 +44,10 @@ public class AccountService(
         var first = Required(request.FirstName, "First name");
         var last = (request.LastName ?? "").Trim();
         if (last.Length > 60) throw new ValidationDomainException("Last name is too long.");
-        var phone = CleanPhone(request.PhoneNumber);
+        // An unchanged number stays exactly as saved; a new one is stored as "+code number".
+        var phone = string.Equals(request.PhoneNumber?.Trim(), user.PhoneNumber, StringComparison.Ordinal)
+            ? user.PhoneNumber
+            : PhoneNumbers.Clean(request.PhoneNumber, requireCountryCode: false);
 
         if (user.FirstName == first && user.LastName == last && (user.PhoneNumber ?? "") == (phone ?? ""))
             return AuthService.Map(user);
@@ -222,15 +225,6 @@ public class AccountService(
         var trimmed = (value ?? "").Trim();
         if (trimmed.Length == 0) throw new ValidationDomainException($"{label} is required.");
         if (trimmed.Length > 60) throw new ValidationDomainException($"{label} is too long.");
-        return trimmed;
-    }
-
-    private static string? CleanPhone(string? value)
-    {
-        var trimmed = value?.Trim();
-        if (string.IsNullOrEmpty(trimmed)) return null;
-        if (trimmed.Length > 25 || !Regex.IsMatch(trimmed, @"^[+\d][\d\s\-()]{5,}$"))
-            throw new ValidationDomainException("Please enter a valid phone number (digits, spaces, + - ( ) only).");
         return trimmed;
     }
 }

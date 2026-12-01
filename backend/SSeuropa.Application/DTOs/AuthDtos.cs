@@ -7,7 +7,9 @@ public record RegisterRequest(
     string Password,
     string FirstName,
     string LastName,
-    PreferredLanguage PreferredLanguage = PreferredLanguage.English);
+    PreferredLanguage PreferredLanguage = PreferredLanguage.English,
+    /// <summary>Mobile / WhatsApp number with country code, e.g. "+39 3331234567". Required to sign up.</summary>
+    string? PhoneNumber = null);
 
 public record LoginRequest(string Email, string Password, string DeviceId, string DeviceName);
 

@@ -25,7 +25,9 @@ public class UploadTests : IClassFixture<WebApplicationFactory<Program>>, IDispo
         _app = factory.WithWebHostBuilder(b => b
             .UseSetting("Database:Provider", "InMemory")
             .UseSetting("Storage:UploadsPath", _uploads)
-            .UseSetting("Storage:PublicBaseUrl", "https://api.example.test"));
+            .UseSetting("Storage:PublicBaseUrl", "https://api.example.test")
+            // This fixture checks the local fallback. Live servers with Aws keys store the file in S3 instead.
+            .UseSetting("Aws:Enabled", "false"));
         _client = _app.CreateClient();
     }
 
@@ -54,7 +56,19 @@ public class UploadTests : IClassFixture<WebApplicationFactory<Program>>, IDispo
         var relative = new Uri(url).AbsolutePath;
         File.Exists(Path.Combine(_uploads, relative["/uploads/".Length..])).Should().BeTrue();
 
-        var served = await _client.GetAsync(relative);
+        var anonymous = await _client.GetAsync(relative);
+        anonymous.StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        using var linkReq = new HttpRequestMessage(HttpMethod.Post, "/api/media/link")
+        {
+            Content = JsonContent.Create(new { url })
+        };
+        linkReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", teacher);
+        var linkRes = await _client.SendAsync(linkReq);
+        linkRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var signed = (await linkRes.Content.ReadFromJsonAsync<Envelope<Linked>>())!.Data!.Url;
+
+        var served = await _client.GetAsync(signed);
         served.StatusCode.Should().Be(HttpStatusCode.OK);
         (await served.Content.ReadAsByteArrayAsync()).Should().Equal(bytes);
     }
@@ -113,4 +127,5 @@ public class UploadTests : IClassFixture<WebApplicationFactory<Program>>, IDispo
     private sealed record Envelope<T>(bool Success, T? Data);
     private sealed record Auth(string AccessToken);
     private sealed record Uploaded(string Url, string FileName, long FileSize);
+    private sealed record Linked(string Url);
 }

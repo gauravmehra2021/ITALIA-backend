@@ -240,7 +240,9 @@ public record MobileRegisterRequest(
     string LastName,
     string Email,
     string Password,
-    string? PreferredLanguage = "en"
+    string? PreferredLanguage = "en",
+    /// <summary>"+code number". The new app always sends it; older app versions don't, so it stays optional here.</summary>
+    string? PhoneNumber = null
 );
 
 public record MobileForgotPasswordRequest(

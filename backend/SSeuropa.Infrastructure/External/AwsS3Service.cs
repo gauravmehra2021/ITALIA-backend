@@ -4,6 +4,7 @@ using Amazon.S3.Model;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using SSeuropa.Application.Common;
 using SSeuropa.Application.DTOs;
 using SSeuropa.Application.Interfaces;
 
@@ -44,13 +45,15 @@ public class AwsS3Service : IAwsS3Service
             ?? Environment.GetEnvironmentVariable("AWS_S3_BUCKET_NAME")
             ?? "sseuropa-learning-media";
 
-        if (!string.IsNullOrWhiteSpace(accessKey) && !string.IsNullOrWhiteSpace(secretKey))
+        var enabled = !string.Equals(_config["Aws:Enabled"], "false", StringComparison.OrdinalIgnoreCase);
+        if (enabled && !string.IsNullOrWhiteSpace(accessKey) && !string.IsNullOrWhiteSpace(secretKey))
         {
             try
             {
                 var regionEndpoint = RegionEndpoint.GetBySystemName(Region) ?? RegionEndpoint.EUCentral1;
                 _s3Client = new AmazonS3Client(accessKey, secretKey, regionEndpoint);
                 IsConfigured = true;
+                // Block Public Access is set on the bucket in the AWS console; the app never changes bucket settings.
                 _logger.LogInformation("AWS S3 Service initialized with bucket '{BucketName}' in region '{Region}'.", BucketName, Region);
             }
             catch (Exception ex)
@@ -238,16 +241,40 @@ public class AwsS3Service : IAwsS3Service
         }
 
         // Return path directly
-        if (objectKey.StartsWith("http://") || objectKey.StartsWith("https://"))
-        {
-            return Task.FromResult(objectKey);
-        }
+        if (!MediaLinks.IsSafeKey(objectKey))
+            return Task.FromResult(string.Empty);
 
         return Task.FromResult($"/uploads/{objectKey.TrimStart('/')}");
     }
 
+    public async Task UploadAsync(string objectKey, Stream content, string contentType, CancellationToken ct = default)
+    {
+        if (!MediaLinks.IsSafeKey(objectKey))
+            throw new InvalidOperationException("Invalid storage key.");
+
+        if (IsConfigured && _s3Client is not null)
+        {
+            await _s3Client.PutObjectAsync(new PutObjectRequest
+            {
+                BucketName = BucketName,
+                Key = objectKey,
+                InputStream = content,
+                ContentType = string.IsNullOrWhiteSpace(contentType) ? "application/octet-stream" : contentType,
+                AutoCloseStream = false
+            }, ct);
+            return;
+        }
+
+        var fullPath = LocalPath(objectKey) ?? throw new InvalidOperationException("Invalid storage key.");
+        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        await using var file = new FileStream(fullPath, FileMode.Create, FileAccess.Write);
+        await content.CopyToAsync(file, ct);
+    }
+
     public async Task<bool> DeleteObjectAsync(string objectKey, CancellationToken ct = default)
     {
+        if (!MediaLinks.IsSafeKey(objectKey)) return false;
+
         if (IsConfigured && _s3Client is not null)
         {
             try
@@ -265,11 +292,18 @@ public class AwsS3Service : IAwsS3Service
                 return false;
             }
         }
+
+        var fullPath = LocalPath(objectKey);
+        if (fullPath is null) return false;
+        if (!File.Exists(fullPath)) return true;
+        File.Delete(fullPath);
         return true;
     }
 
     public async Task<bool> DoesObjectExistAsync(string objectKey, CancellationToken ct = default)
     {
+        if (!MediaLinks.IsSafeKey(objectKey)) return false;
+
         if (IsConfigured && _s3Client is not null)
         {
             try
@@ -281,12 +315,66 @@ public class AwsS3Service : IAwsS3Service
                 }, ct);
                 return true;
             }
-            catch
+            catch (AmazonS3Exception)
             {
                 return false;
             }
         }
-        return true;
+
+        var fullPath = LocalPath(objectKey);
+        return fullPath is not null && File.Exists(fullPath);
+    }
+
+    public async Task<(Stream Stream, string ContentType)?> TryOpenReadAsync(string objectKey, CancellationToken ct = default)
+    {
+        if (!MediaLinks.IsSafeKey(objectKey)) return null;
+
+        if (IsConfigured && _s3Client is not null)
+        {
+            try
+            {
+                var response = await _s3Client.GetObjectAsync(new GetObjectRequest
+                {
+                    BucketName = BucketName,
+                    Key = objectKey
+                }, ct);
+                var contentType = string.IsNullOrWhiteSpace(response.Headers.ContentType)
+                    ? "application/octet-stream"
+                    : response.Headers.ContentType;
+                return (response.ResponseStream, contentType);
+            }
+            catch (AmazonS3Exception ex)
+            {
+                _logger.LogWarning(ex, "S3 read failed for {ObjectKey}", objectKey);
+                return null;
+            }
+        }
+
+        var path = LocalPath(objectKey);
+        if (path is null || !File.Exists(path)) return null;
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var mime = path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? "image/png"
+            : path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) ? "image/jpeg"
+            : path.EndsWith(".webp", StringComparison.OrdinalIgnoreCase) ? "image/webp"
+            : path.EndsWith(".gif", StringComparison.OrdinalIgnoreCase) ? "image/gif"
+            : path.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ? "video/mp4"
+            : "application/octet-stream";
+        return (stream, mime);
+    }
+
+    private string LocalRoot()
+    {
+        var configured = _config["Storage:UploadsPath"];
+        return string.IsNullOrWhiteSpace(configured)
+            ? Path.Combine(_env.ContentRootPath, "uploads")
+            : Path.GetFullPath(configured);
+    }
+
+    private string? LocalPath(string objectKey)
+    {
+        var rootFull = Path.GetFullPath(LocalRoot()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var full = Path.GetFullPath(Path.Combine(rootFull, objectKey.Replace('\\', '/').TrimStart('/')));
+        return full.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase) ? full : null;
     }
 }
 

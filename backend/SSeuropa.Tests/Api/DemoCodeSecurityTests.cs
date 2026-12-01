@@ -41,6 +41,7 @@ public class DemoCodeSecurityTests(WebApplicationFactory<Program> factory) : ICl
         {
             b.UseEnvironment("Production");
             b.UseSetting("Database:Provider", "InMemory");
+            b.UseSetting("Jwt:Key", "test-production-signing-key-not-a-real-secret-0123456789");
         }).CreateClient();
 
         var challengeId = await ForgotAsync(client, "student@sseuropa.demo");

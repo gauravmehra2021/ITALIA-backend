@@ -17,6 +17,8 @@ public class CourseService
     private readonly ICurriculumRepository? _curriculum;
     private readonly CourseAccessService? _access;
     private readonly NotificationEvents? _events;
+    private readonly IAwsS3Service? _media;
+    private readonly IPlaybackUrlSigner? _playback;
 
     public CourseService(
         ICourseRepository courses,
@@ -68,8 +70,12 @@ public class CourseService
         ICurrentUserService current,
         ICurriculumRepository? curriculum,
         CourseAccessService? access,
-        NotificationEvents? events)
+        NotificationEvents? events,
+        IAwsS3Service? media = null,
+        IPlaybackUrlSigner? playback = null)
     {
+        _playback = playback;
+        _media = media;
         _events = events;
         _access = access;
         _curriculum = curriculum;
@@ -230,7 +236,7 @@ public class CourseService
         course.Currency = request.Currency;
         course.DurationWeeks = request.DurationWeeks;
         course.DisplayOrder = request.DisplayOrder;
-        course.ThumbnailUrl = request.ThumbnailUrl ?? course.ThumbnailUrl;
+        course.ThumbnailUrl = MediaLinks.KeepStored(course.ThumbnailUrl, request.ThumbnailUrl) ?? course.ThumbnailUrl;
         course.PaymentUrl = request.PaymentUrl ?? course.PaymentUrl;
         if (!string.IsNullOrWhiteSpace(request.CefrLevel)) course.CefrLevel = request.CefrLevel.Trim().ToUpperInvariant();
         if (!string.IsNullOrWhiteSpace(request.Category)) course.Category = request.Category.Trim();
@@ -347,9 +353,16 @@ public class CourseService
             lessonsCount = mats.Count;
         }
 
+        var thumbnail = c.ThumbnailUrl;
+        if (_current.Role == UserRole.User)
+        {
+            thumbnail = await MediaLinks.PresentAsync(_media, thumbnail, ct);
+            thumbnail = _playback?.Sign(thumbnail) ?? thumbnail;
+        }
+
         return new CourseDto(
             c.Id, c.Title, c.Description, c.Level, c.Status, c.Capacity, c.EnrolledCount,
-            c.MentorId, mentorName, c.Language, c.Price, c.Currency, c.ThumbnailUrl,
+            c.MentorId, mentorName, c.Language, c.Price, c.Currency, thumbnail,
             c.DurationWeeks, c.CreatedAtUtc, c.PaymentUrl,
             Slug: c.Slug,
             ShortDescription: c.ShortDescription,

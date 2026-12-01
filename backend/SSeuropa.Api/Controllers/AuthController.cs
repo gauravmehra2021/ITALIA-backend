@@ -1,6 +1,9 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using SSeuropa.Application.Common;
 using SSeuropa.Application.DTOs;
 using SSeuropa.Application.Interfaces;
@@ -18,6 +21,7 @@ public class AuthController(
 {
     [HttpPost("register")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     public async Task<ActionResult<ApiResponse<UserDto>>> Register(RegisterRequest request, CancellationToken ct)
     {
         await registerValidator.ValidateAndThrowAsync(request, ct);
@@ -27,6 +31,7 @@ public class AuthController(
 
     [HttpPost("login")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     public async Task<ActionResult<ApiResponse<AuthResponse>>> Login(LoginRequest request, CancellationToken ct)
     {
         await loginValidator.ValidateAndThrowAsync(request, ct);
@@ -40,6 +45,7 @@ public class AuthController(
     /// </summary>
     [HttpPost("demo-login")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     public async Task<ActionResult<ApiResponse<AuthResponse>>> DemoLogin(
         DemoLoginRequest request,
         [FromServices] IWebHostEnvironment env,
@@ -54,6 +60,7 @@ public class AuthController(
 
     [HttpPost("verify-otp")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     public async Task<ActionResult<ApiResponse<AuthResponse>>> VerifyOtp(VerifyOtpRequest request, CancellationToken ct)
     {
         var result = await authService.VerifyOtpAsync(request, ct);
@@ -62,6 +69,7 @@ public class AuthController(
 
     [HttpPost("forgot-password")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     public async Task<ActionResult<ApiResponse<MobileAuthChallengeDto>>> ForgotPassword([FromBody] ForgotPasswordRequest request, CancellationToken ct)
     {
         var challenge = await authService.ForgotPasswordAsync(request.Email, ct);
@@ -70,6 +78,7 @@ public class AuthController(
 
     [HttpPost("reset-password")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     public async Task<ActionResult<ApiResponse<object>>> ResetPassword([FromBody] ResetPasswordRequest request, CancellationToken ct)
     {
         await authService.ResetPasswordAsync(request.ChallengeId, request.Code, request.NewPassword, ct);
@@ -81,7 +90,8 @@ public class AuthController(
     public async Task<ActionResult<ApiResponse<UserDto>>> ChangePassword([FromBody] ChangePasswordRequest request, CancellationToken ct)
     {
         if (currentUser.UserId is null) return Unauthorized();
-        var user = await authService.ChangePasswordAsync(currentUser.UserId.Value, request, ct);
+        var issuedAt = IssuedAt(User);
+        var user = await authService.ChangePasswordAsync(currentUser.UserId.Value, request, ct, issuedAt);
         return Ok(ApiResponse<UserDto>.Ok(user, "Password changed."));
     }
 
@@ -103,5 +113,11 @@ public class AuthController(
         if (currentUser.UserId is null) return Unauthorized();
         await authService.LogoutAsync(currentUser.UserId.Value, ct);
         return Ok(ApiResponse<object>.Ok(new { }, "Logged out."));
+    }
+
+    private static DateTime? IssuedAt(ClaimsPrincipal principal)
+    {
+        var raw = principal.FindFirstValue(JwtRegisteredClaimNames.Iat);
+        return long.TryParse(raw, out var seconds) ? DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime : null;
     }
 }

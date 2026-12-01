@@ -5,7 +5,9 @@ using SSeuropa.Api.Storage;
 using SSeuropa.Application.Common;
 using SSeuropa.Application.DTOs;
 using SSeuropa.Application.Interfaces;
+using SSeuropa.Application.Services;
 using SSeuropa.Domain.Entities;
+using SSeuropa.Domain.Enums;
 
 namespace SSeuropa.Api.Controllers;
 
@@ -17,22 +19,10 @@ public class UploadsController(
     ICourseRepository courseRepo,
     IMaterialRepository materialRepo,
     ICurrentUserService currentUser,
+    CourseAccessService access,
     IWebHostEnvironment env,
     ILogger<UploadsController> logger) : ControllerBase
 {
-    private static readonly HashSet<string> AllowedMimeTypes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        // Video
-        "video/mp4", "video/webm", "video/quicktime", "video/x-matroska",
-        // Audio
-        "audio/mpeg", "audio/mp3", "audio/wav", "audio/x-m4a", "audio/aac", "audio/ogg",
-        // Documents
-        "application/pdf", "application/msword",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "application/zip", "application/x-zip-compressed",
-        // Images
-        "image/jpeg", "image/png", "image/webp", "image/gif", "image/svg+xml"
-    };
 
     [HttpPost("s3/presigned-url")]
     [Authorize(Roles = "SuperAdmin,Admin,Staff,Mentor")]
@@ -41,25 +31,15 @@ public class UploadsController(
         [FromBody] PresignedUploadRequestDto request,
         CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(request.FileName))
-        {
-            return BadRequest(ApiResponse<PresignedUploadResponseDto>.Fail("File name is required."));
-        }
+        if (string.IsNullOrWhiteSpace(request.FileName) || !MediaLinks.AllowedExtensions.Contains(Path.GetExtension(request.FileName)))
+            return BadRequest(ApiResponse<PresignedUploadResponseDto>.Fail("This file type is not allowed."));
 
-        // Validate MIME type
-        if (!AllowedMimeTypes.Contains(request.MimeType))
-        {
-            return BadRequest(ApiResponse<PresignedUploadResponseDto>.Fail(
-                $"MIME type '{request.MimeType}' is not permitted for learning content."));
-        }
+        if (!MediaLinks.AllowedMimeTypes.Contains(request.MimeType))
+            return BadRequest(ApiResponse<PresignedUploadResponseDto>.Fail("This file type is not allowed."));
 
-        // Validate File Size (e.g. 500 MB max for videos, 50MB for others)
         var maxLimit = request.Category == "videos" ? 500L * 1024 * 1024 : 50L * 1024 * 1024;
-        if (request.FileSize > maxLimit)
-        {
-            return BadRequest(ApiResponse<PresignedUploadResponseDto>.Fail(
-                $"File exceeds maximum permitted size of {maxLimit / (1024 * 1024)} MB."));
-        }
+        if (request.FileSize <= 0 || request.FileSize > maxLimit)
+            return BadRequest(ApiResponse<PresignedUploadResponseDto>.Fail($"File exceeds the maximum size of {maxLimit / (1024 * 1024)} MB."));
 
         var course = await courseRepo.GetByIdAsync(request.CourseId, ct);
         var courseSlug = !string.IsNullOrWhiteSpace(course?.Slug) ? course.Slug : $"course-{request.CourseId:N}";
@@ -95,6 +75,13 @@ public class UploadsController(
         [FromBody] InitiateMultipartRequestDto request,
         CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(request.FileName) || !MediaLinks.AllowedExtensions.Contains(Path.GetExtension(request.FileName)))
+            return BadRequest(ApiResponse<InitiateMultipartResponseDto>.Fail("This file type is not allowed."));
+        if (!MediaLinks.AllowedMimeTypes.Contains(request.MimeType))
+            return BadRequest(ApiResponse<InitiateMultipartResponseDto>.Fail("This file type is not allowed."));
+        if (request.FileSize <= 0 || request.FileSize > UploadStorage.MaxUploadBytes)
+            return BadRequest(ApiResponse<InitiateMultipartResponseDto>.Fail("File exceeds the maximum size of 500 MB."));
+
         var course = await courseRepo.GetByIdAsync(request.CourseId, ct);
         var courseSlug = !string.IsNullOrWhiteSpace(course?.Slug) ? course.Slug : $"course-{request.CourseId:N}";
         var cleanFileName = SanitizeFileName(request.FileName);
@@ -113,6 +100,9 @@ public class UploadsController(
         [FromQuery] int partNumber,
         CancellationToken ct)
     {
+        if (!MediaLinks.IsSafeKey(objectKey) || string.IsNullOrWhiteSpace(uploadId) || uploadId.Length > 200 || partNumber is < 1 or > 10_000)
+            return BadRequest(ApiResponse<string>.Fail("Invalid upload part."));
+
         var url = await s3Service.GeneratePresignedPartUploadUrlAsync(objectKey, uploadId, partNumber, TimeSpan.FromHours(1), ct);
         return Ok(ApiResponse<string>.Ok(url));
     }
@@ -124,6 +114,9 @@ public class UploadsController(
         [FromBody] CompleteMultipartRequestDto request,
         CancellationToken ct)
     {
+        if (!MediaLinks.IsSafeKey(request.ObjectKey) || string.IsNullOrWhiteSpace(request.UploadId) || request.Parts is null || request.Parts.Count == 0 || request.Parts.Count > 10_000)
+            return BadRequest(ApiResponse<CompleteMultipartResponseDto>.Fail("Invalid upload."));
+
         var result = await s3Service.CompleteMultipartUploadAsync(request.ObjectKey, request.UploadId, request.Parts, ct);
         return Ok(ApiResponse<CompleteMultipartResponseDto>.Ok(result, "Multipart upload completed."));
     }
@@ -135,7 +128,13 @@ public class UploadsController(
         [FromBody] ConfirmUploadRequestDto request,
         CancellationToken ct)
     {
-        // 1. Verify object exists if S3 is active
+        var course = await courseRepo.GetByIdAsync(request.CourseId, ct);
+        var courseSlug = !string.IsNullOrWhiteSpace(course?.Slug) ? course.Slug : $"course-{request.CourseId:N}";
+        if (!MediaLinks.IsSafeKey(request.ObjectKey) || !request.ObjectKey.StartsWith($"courses/{courseSlug}/", StringComparison.Ordinal))
+            return BadRequest(ApiResponse<ConfirmUploadResponseDto>.Fail("Invalid upload key."));
+        if (!MediaLinks.AllowedMimeTypes.Contains(request.MimeType))
+            return BadRequest(ApiResponse<ConfirmUploadResponseDto>.Fail("This file type is not allowed."));
+
         var exists = await s3Service.DoesObjectExistAsync(request.ObjectKey, ct);
         if (!exists)
         {
@@ -178,12 +177,13 @@ public class UploadsController(
                 material.MimeType = request.MimeType;
                 material.FileSize = request.FileSize;
 
+                var storedRef = MediaLinks.ToRef(request.ObjectKey);
                 if (request.FileType.Equals("video", StringComparison.OrdinalIgnoreCase))
-                    material.VideoUrl = accessUrl;
+                    material.VideoUrl = storedRef;
                 else if (request.FileType.Equals("audio", StringComparison.OrdinalIgnoreCase))
-                    material.AudioUrl = accessUrl;
+                    material.AudioUrl = storedRef;
                 else if (request.FileType.Equals("pdf", StringComparison.OrdinalIgnoreCase) || request.FileType.Equals("document", StringComparison.OrdinalIgnoreCase))
-                    material.PdfUrl = accessUrl;
+                    material.PdfUrl = storedRef;
 
                 await materialRepo.UpdateAsync(material, ct);
             }
@@ -206,19 +206,58 @@ public class UploadsController(
         [FromQuery] string objectKey,
         CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(objectKey))
-        {
-            return BadRequest(ApiResponse<S3AccessUrlResponseDto>.Fail("ObjectKey is required."));
-        }
+        if (!MediaLinks.IsSafeKey(objectKey))
+            return BadRequest(ApiResponse<S3AccessUrlResponseDto>.Fail("Invalid media key."));
+
+        if (!await CanReadObjectAsync(objectKey, ct))
+            return NotFound(ApiResponse<S3AccessUrlResponseDto>.Fail("Media was not found."));
+
+        if (!await s3Service.DoesObjectExistAsync(objectKey, ct))
+            return NotFound(ApiResponse<S3AccessUrlResponseDto>.Fail("Media was not found."));
 
         var expiresAt = DateTime.UtcNow.AddHours(2);
         var accessUrl = await s3Service.GeneratePresignedDownloadUrlAsync(objectKey, TimeSpan.FromHours(2), ct);
+        if (string.IsNullOrWhiteSpace(accessUrl))
+            return NotFound(ApiResponse<S3AccessUrlResponseDto>.Fail("Media was not found."));
 
         return Ok(ApiResponse<S3AccessUrlResponseDto>.Ok(new S3AccessUrlResponseDto(
             ObjectKey: objectKey,
             AccessUrl: accessUrl,
             ExpiresAtUtc: expiresAt
         )));
+    }
+
+    [HttpDelete("s3")]
+    [Authorize(Roles = "SuperAdmin,Admin,Staff,Mentor")]
+    [TeamModule(TeamPermissions.Courses, RequireFull = true)]
+    public async Task<ActionResult<ApiResponse<object>>> DeleteObject([FromQuery] string objectKey, CancellationToken ct)
+    {
+        if (!MediaLinks.IsSafeKey(objectKey))
+            return BadRequest(ApiResponse<object>.Fail("Invalid media key."));
+
+        var removed = await s3Service.DeleteObjectAsync(objectKey, ct);
+        if (!removed)
+            return StatusCode(StatusCodes.Status502BadGateway, ApiResponse<object>.Fail("The file could not be deleted from storage. Nothing else was changed."));
+
+        var resource = await resourceRepo.GetByObjectKeyAsync(objectKey, ct);
+        if (resource is not null)
+        {
+            var materials = await materialRepo.GetByCourseAsync(resource.CourseId, ct);
+            var stored = MediaLinks.ToRef(objectKey);
+            foreach (var material in materials)
+            {
+                var changed = false;
+                if (material.S3ObjectKey == objectKey) { material.S3ObjectKey = null; changed = true; }
+                if (material.VideoUrl == stored || material.VideoUrl == objectKey) { material.VideoUrl = null; changed = true; }
+                if (material.AudioUrl == stored || material.AudioUrl == objectKey) { material.AudioUrl = null; changed = true; }
+                if (material.PdfUrl == stored || material.PdfUrl == objectKey) { material.PdfUrl = null; changed = true; }
+                if (changed) await materialRepo.UpdateAsync(material, ct);
+            }
+            await resourceRepo.DeleteAsync(resource.Id, ct);
+        }
+
+        logger.LogInformation("Deleted stored media {ObjectKey} by user {UserId}", objectKey, currentUser.UserId);
+        return Ok(ApiResponse<object>.Ok(new { }, "File deleted."));
     }
 
     // Local stand-in for an S3 upload (only used when no AWS keys are set).
@@ -243,6 +282,18 @@ public class UploadsController(
         await Request.Body.CopyToAsync(targetStream, ct);
 
         return Ok(new { success = true, key = sanitizedKey });
+    }
+
+    /// <summary>Staff may open course files. Students may open a file only when it is registered on a course they can see.</summary>
+    private async Task<bool> CanReadObjectAsync(string objectKey, CancellationToken ct)
+    {
+        if (currentUser.Role is not UserRole.User)
+            return currentUser.IsAuthenticated;
+
+        var resource = await resourceRepo.GetByObjectKeyAsync(objectKey, ct);
+        return resource is not null
+               && currentUser.UserId is { } userId
+               && await access.CanSeeAsync(userId, resource.CourseId, ct);
     }
 
     private static string SanitizeFileName(string fileName)

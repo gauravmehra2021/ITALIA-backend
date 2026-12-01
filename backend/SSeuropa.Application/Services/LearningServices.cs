@@ -1,3 +1,4 @@
+using SSeuropa.Application.Common;
 using SSeuropa.Application.DTOs;
 using SSeuropa.Application.Interfaces;
 using SSeuropa.Domain.Entities;
@@ -179,14 +180,20 @@ public class MaterialService
     private readonly IStorageService _storage;
     private readonly ICurrentUserService _current;
     private readonly NotificationEvents? _events;
+    private readonly IAwsS3Service? _media;
+    private readonly IPlaybackUrlSigner? _playback;
 
     public MaterialService(
         IMaterialRepository materials,
         IEnrollmentRepository enrollments,
         IStorageService storage,
         ICurrentUserService current,
-        NotificationEvents? events = null)
+        NotificationEvents? events = null,
+        IAwsS3Service? media = null,
+        IPlaybackUrlSigner? playback = null)
     {
+        _playback = playback;
+        _media = media;
         _events = events;
         _materials = materials;
         _enrollments = enrollments;
@@ -201,12 +208,15 @@ public class MaterialService
         var result = new List<MaterialDto>();
         foreach (var m in items.OrderBy(x => x.ChapterNumber).ThenBy(x => x.SortOrder))
         {
-            string? url = m.VideoUrl ?? m.AudioUrl ?? m.PdfUrl;
+            var video = _playback?.Sign(await MediaLinks.PresentAsync(_media, m.VideoUrl, ct));
+            var audio = _playback?.Sign(await MediaLinks.PresentAsync(_media, m.AudioUrl, ct));
+            var pdf = _playback?.Sign(await MediaLinks.PresentAsync(_media, m.PdfUrl, ct));
+            string? url = video ?? audio ?? pdf;
             if (string.IsNullOrEmpty(url) && m.IsProtected && !string.IsNullOrEmpty(m.StorageKey))
                 url = await _storage.GetProtectedAccessUrlAsync(m.StorageKey, TimeSpan.FromMinutes(15), ct);
             result.Add(new MaterialDto(
                 m.Id, m.CourseId, m.Title, m.Description, m.Type, m.IsProtected, m.SortOrder, url,
-                m.ChapterTitle, m.ChapterNumber, m.VideoUrl, m.AudioUrl, m.PdfUrl, m.ContentText, m.PracticalTask, m.DurationMinutes));
+                m.ChapterTitle, m.ChapterNumber, video, audio, pdf, m.ContentText, m.PracticalTask, m.DurationMinutes));
         }
         return result;
     }

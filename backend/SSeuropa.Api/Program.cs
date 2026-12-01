@@ -1,6 +1,8 @@
 using System.Text.Json.Serialization;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.OpenApi;
 using SSeuropa.Api.Middleware;
 using SSeuropa.Api.Storage;
@@ -109,15 +111,43 @@ builder.Logging.AddDebug();
 // Lesson videos up to 500 MB: the default form limit (128 MB) would reject them.
 builder.Services.Configure<FormOptions>(o => o.MultipartBodyLengthLimit = UploadStorage.MaxUploadBytes);
 
-// Behind nginx / a load balancer: read the original https scheme and host from the proxy headers.
+// Nginx on this same VPS is the only proxy. A visitor cannot spoof the HTTPS scheme or their IP by sending those headers themselves.
 builder.Services.Configure<ForwardedHeadersOptions>(o =>
 {
     o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost;
     o.KnownIPNetworks.Clear();
     o.KnownProxies.Clear();
+    o.KnownProxies.Add(System.Net.IPAddress.Loopback);
+    o.KnownProxies.Add(System.Net.IPAddress.IPv6Loopback);
 });
 
 builder.Services.AddSingleton<SSeuropa.Api.Storage.ProtectedDocuments>();
+builder.Services.AddSingleton<SSeuropa.Api.Storage.UploadFileSigner>();
+builder.Services.AddSingleton<SSeuropa.Application.Interfaces.IPlaybackUrlSigner>(sp => sp.GetRequiredService<SSeuropa.Api.Storage.UploadFileSigner>());
+
+// Login, OTP and password recovery, per IP address. A whole class signs in from one Wi-Fi (one IP),
+// so the limit must fit a classroom; it still stops password guessing at scale.
+// Development stays loose so the test suite can sign in repeatedly.
+var authPermit = builder.Environment.IsDevelopment() ? 1000 : 60;
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (ctx, ct) =>
+    {
+        ctx.HttpContext.Response.ContentType = "application/json";
+        await ctx.HttpContext.Response.WriteAsync(
+            """{"success":false,"message":"Too many attempts. Please wait a minute and try again."}""", ct);
+    };
+    options.AddPolicy("auth", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = authPermit,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+});
 
 // ── Live notifications (SignalR) ────────────────────────────────────────────
 // Notifications are saved first (NotificationService), then pushed to the recipient's open apps here.
@@ -153,7 +183,22 @@ builder.Services.PostConfigure<Microsoft.AspNetCore.Authentication.JwtBearer.Jwt
 
 var app = builder.Build();
 
+if (app.Environment.IsProduction())
+{
+    var jwtKey = app.Configuration["Jwt:Key"] ?? "";
+    var banned = jwtKey.Length < 32
+        || jwtKey is "SSEuropa-Demo-Signing-Key-At-Least-32-Chars!"
+            or "SSEuropa-Production-Secure-Signing-Key-2026-SuperSecret!";
+    if (banned)
+        throw new InvalidOperationException(
+            "Production refused to start. Set Jwt__Key in the sseuropa-api service to a new random secret of at least 32 characters. Do not reuse a key that was saved in appsettings.");
+}
+
+// Start the storage client now, so the log shows at startup whether S3 is connected.
+_ = app.Services.GetRequiredService<SSeuropa.Application.Interfaces.IAwsS3Service>();
+
 app.UseForwardedHeaders();
+app.UseMiddleware<SecurityHeadersMiddleware>();
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 
 if (app.Environment.IsDevelopment())
@@ -188,21 +233,12 @@ app.UseStaticFiles(new StaticFileOptions
 });
 
 var uploadsDir = UploadStorage.Root(app.Configuration, app.Environment);
-
-app.UseStaticFiles(new StaticFileOptions
-{
-    FileProvider = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(uploadsDir),
-    RequestPath = "/uploads",
-    ServeUnknownFileTypes = true,
-    OnPrepareResponse = ctx =>
-    {
-        ctx.Context.Response.Headers["Accept-Ranges"] = "bytes";
-        ctx.Context.Response.Headers["Access-Control-Allow-Origin"] = "*";
-    }
-});
+Directory.CreateDirectory(uploadsDir);
+// /uploads is not a public folder. Playback uses /api/media/file with a short-lived signature.
 
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 app.MapControllers();
 app.MapHub<SSeuropa.Api.Realtime.NotificationsHub>(SSeuropa.Api.Realtime.NotificationsHub.Path, o =>
 {

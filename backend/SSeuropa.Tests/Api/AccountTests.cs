@@ -91,7 +91,8 @@ public class AccountTests(WebApplicationFactory<Program> factory) : IClassFixtur
         res.StatusCode.Should().Be(HttpStatusCode.OK);
         var me = await ReadAsync<UserRecord>(res);
         me.FullName.Should().Be("Giulia Rossi");
-        me.PhoneNumber.Should().Be("+39 333 111 2222");
+        // Stored as "+code number" so a WhatsApp link opens the right chat.
+        me.PhoneNumber.Should().Be("+39 3331112222");
 
         (await SendAsync(HttpMethod.Put, "/api/account/profile", token, new { firstName = "", lastName = "x", phoneNumber = (string?)null }))
             .StatusCode.Should().Be(HttpStatusCode.BadRequest);

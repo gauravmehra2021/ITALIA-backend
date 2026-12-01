@@ -1,5 +1,8 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using SSeuropa.Api.Storage;
+using SSeuropa.Application.Common;
 using SSeuropa.Application.DTOs;
 using SSeuropa.Application.Interfaces;
 using SSeuropa.Application.Services;
@@ -35,6 +38,7 @@ public class MobileV1Controller(
 
     [HttpPost("auth/register")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     public async Task<ActionResult<MobileAuthChallengeDto>> Register([FromBody] MobileRegisterRequest request, CancellationToken ct)
     {
         var challenge = await authService.RegisterMobileAsync(request, ct);
@@ -43,6 +47,7 @@ public class MobileV1Controller(
 
     [HttpPost("auth/login")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     public async Task<ActionResult<MobileAuthChallengeDto>> Login([FromBody] MobileLoginRequest request, CancellationToken ct)
     {
         var challenge = await authService.LoginMobileAsync(request, ct);
@@ -51,6 +56,7 @@ public class MobileV1Controller(
 
     [HttpPost("auth/otp/verify")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     public async Task<ActionResult<MobileAuthSessionDto>> VerifyOtp([FromBody] MobileOtpVerifyRequest request, CancellationToken ct)
     {
         var session = await authService.VerifyOtpMobileAsync(request.ChallengeId, request.Code, ct);
@@ -59,6 +65,7 @@ public class MobileV1Controller(
 
     [HttpPost("auth/forgot-password")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     public async Task<ActionResult<MobileAuthChallengeDto>> ForgotPassword([FromBody] MobileForgotPasswordRequest request, CancellationToken ct)
     {
         var challenge = await authService.ForgotPasswordAsync(request.Email, ct);
@@ -67,6 +74,7 @@ public class MobileV1Controller(
 
     [HttpPost("auth/reset-password")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     public async Task<IActionResult> ResetPassword([FromBody] MobileResetPasswordRequest request, CancellationToken ct)
     {
         await authService.ResetPasswordAsync(request.ChallengeId, request.Code, request.NewPassword, ct);
@@ -75,6 +83,7 @@ public class MobileV1Controller(
 
     [HttpPost("auth/refresh")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     public async Task<ActionResult<MobileRefreshTokensDto>> Refresh([FromBody] MobileRefreshRequest request, CancellationToken ct)
     {
         var tokens = await authService.RefreshTokensAsync(request.RefreshToken, ct);
@@ -306,10 +315,27 @@ public class MobileV1Controller(
 
     [HttpGet("students/me/courses/{courseId}/lessons")]
     [Authorize]
-    public async Task<ActionResult<IReadOnlyList<MobileLessonDto>>> GetCourseLessons([FromRoute] string courseId, CancellationToken ct)
+    public async Task<ActionResult<IReadOnlyList<MobileLessonDto>>> GetCourseLessons(
+        [FromRoute] string courseId,
+        [FromServices] IAwsS3Service storage,
+        [FromServices] IPlaybackUrlSigner playback,
+        [FromServices] IConfiguration config,
+        CancellationToken ct)
     {
         if (!Guid.TryParse(courseId, out var id)) return BadRequest("Invalid course ID.");
+        // Same rule as the web portal: a student opens only the courses of their batches.
+        if (currentUser.Role == UserRole.User
+            && (currentUser.UserId is not { } me || !await courseAccess.CanSeeAsync(me, id, ct)))
+            return StatusCode(StatusCodes.Status403Forbidden, "This course is not open for you.");
         var materials = await materialRepository.GetByCourseAsync(id, ct);
+
+        // Files are private: s3: files get a short-lived S3 link, server files a signed API link.
+        // The phone opens links outside the app, so they must be absolute.
+        async Task<string?> Playable(string? stored)
+        {
+            var link = playback.Sign(await MediaLinks.PresentAsync(storage, stored, ct));
+            return link is not null && link.StartsWith('/') ? UploadStorage.PublicUrl(config, Request, link) : link;
+        }
 
         var result = new List<MobileLessonDto>();
         foreach (var m in materials.OrderBy(x => x.ChapterNumber).ThenBy(x => x.SortOrder))
@@ -322,7 +348,10 @@ public class MobileV1Controller(
                 _ => "interactive"
             };
 
-            var url = m.VideoUrl ?? m.AudioUrl ?? m.PdfUrl ?? (!string.IsNullOrEmpty(m.StorageKey) ? $"https://assets.sseuropa.demo/materials/{m.StorageKey}" : null);
+            var video = await Playable(m.VideoUrl);
+            var audio = await Playable(m.AudioUrl);
+            var pdf = await Playable(m.PdfUrl);
+            var url = video ?? audio ?? pdf ?? (!string.IsNullOrEmpty(m.StorageKey) ? $"https://assets.sseuropa.demo/materials/{m.StorageKey}" : null);
 
             result.Add(new MobileLessonDto(
                 Id: m.Id.ToString(),
@@ -333,9 +362,9 @@ public class MobileV1Controller(
                 ContentUrl: url,
                 ChapterTitle: m.ChapterTitle,
                 ChapterNumber: m.ChapterNumber,
-                VideoUrl: m.VideoUrl,
-                AudioUrl: m.AudioUrl,
-                PdfUrl: m.PdfUrl,
+                VideoUrl: video,
+                AudioUrl: audio,
+                PdfUrl: pdf,
                 ContentText: m.ContentText,
                 PracticalTask: m.PracticalTask
             ));
