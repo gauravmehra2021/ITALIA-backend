@@ -22,12 +22,16 @@ public interface IWebPushSender
 }
 
 /// <summary>Real sender: VAPID-signed, encrypted Web Push (RFC 8030/8291/8292) through the browser's push service.</summary>
-public sealed class VapidWebPushSender(WebPushOptions options, ILogger<VapidWebPushSender> logger) : IWebPushSender, IDisposable
+public sealed class VapidWebPushSender(WebPushOptions options, WebPushDiagnostics diagnostics, ILogger<VapidWebPushSender> logger) : IWebPushSender, IDisposable
 {
-    private readonly WebPushClient _client = new();
+    // IPv4 first with short timeouts: a broken IPv6 route on the server must not make every pop-up hang.
+    private static readonly HttpClient Http = new(SSeuropa.Infrastructure.External.NetConnect.CreateHttpHandler()) { Timeout = TimeSpan.FromSeconds(30) };
+    // One client for the whole app; safe for the 8 pop-ups that are sent in parallel.
+    private readonly WebPushClient _client = new(Http);
 
     public async Task<WebPushResult> SendAsync(WebPushSubscription s, string payload, CancellationToken ct)
     {
+        var host = SafeHost(s.Endpoint);
         try
         {
             var sendOptions = new Dictionary<string, object>
@@ -36,27 +40,64 @@ public sealed class VapidWebPushSender(WebPushOptions options, ILogger<VapidWebP
                 ["TTL"] = 24 * 3600, // a computer that is off for a day still gets it when it comes back
             };
             await _client.SendNotificationAsync(new PushSubscription(s.Endpoint, s.P256dh, s.Auth), payload, sendOptions, ct);
+            diagnostics.Record(s.UserId, host, "Sent", null);
             return WebPushResult.Sent;
         }
         catch (WebPushException ex) when (ex.StatusCode is HttpStatusCode.Gone or HttpStatusCode.NotFound)
         {
+            diagnostics.Record(s.UserId, host, "Gone", "The browser no longer accepts pop-ups (turned off or reset); it was removed.");
             return WebPushResult.Gone; // the student turned pop-ups off or the browser profile is gone
         }
         catch (WebPushException ex)
         {
-            logger.LogWarning("Web push to {Host} failed: {Status}", SafeHost(s.Endpoint), (int)ex.StatusCode);
+            var reason = ex.StatusCode == HttpStatusCode.Forbidden
+                ? "403: the push service rejected the server key (VAPID keys changed or wrong). The student must turn pop-ups off and on again."
+                : $"{(int)ex.StatusCode}: {ex.Message}";
+            diagnostics.Record(s.UserId, host, "Failed", reason);
+            logger.LogWarning("Web push to {Host} failed: {Reason}", host, reason);
             return WebPushResult.Failed;
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            logger.LogWarning("Web push to {Host} failed: {Message}", SafeHost(s.Endpoint), ex.Message);
+            var reason = ex is TaskCanceledException or TimeoutException
+                ? "Timed out reaching the push service."
+                : $"{ex.GetType().Name}: {ex.Message}";
+            diagnostics.Record(s.UserId, host, "Failed", reason);
+            logger.LogWarning("Web push to {Host} failed: {Reason}", host, reason);
             return WebPushResult.Failed;
         }
     }
 
     private static string SafeHost(string endpoint) => Uri.TryCreate(endpoint, UriKind.Absolute, out var u) ? u.Host : "?";
 
-    public void Dispose() => _client.Dispose();
+    public void Dispose()
+    {
+        _client.Dispose();
+    }
+}
+
+public sealed record WebPushAttemptDto(DateTime AtUtc, Guid UserId, string Service, string Status, string? Error);
+
+/// <summary>The last pop-ups and what happened to them, for the Super Admin's System check (memory only).</summary>
+public sealed class WebPushDiagnostics
+{
+    private const int Keep = 40;
+    private readonly object _gate = new();
+    private readonly LinkedList<WebPushAttemptDto> _items = new();
+
+    public void Record(Guid userId, string service, string status, string? error)
+    {
+        lock (_gate)
+        {
+            _items.AddFirst(new WebPushAttemptDto(DateTime.UtcNow, userId, service, status, error));
+            while (_items.Count > Keep) _items.RemoveLast();
+        }
+    }
+
+    public IReadOnlyList<WebPushAttemptDto> Recent()
+    {
+        lock (_gate) return _items.ToList();
+    }
 }
 
 /// <summary>Work waiting to be pushed. Bounded, so a burst can never use unlimited memory.</summary>

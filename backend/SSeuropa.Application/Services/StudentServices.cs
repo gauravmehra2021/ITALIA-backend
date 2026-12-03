@@ -468,6 +468,8 @@ public class StudentService(
     {
         EnsureCanManageStudents();
         var user = await GetStudentAsync(id, ct);
+        if (user.IsDeleted)
+            throw new ValidationDomainException("This student was removed. Use “Add student” with the same email to bring the account back with a new temporary password.");
         if (user.AwaitingLogin)
             throw new ValidationDomainException("This student hasn't received a login yet. Use “Send login” to choose their batch and email it.");
         var password = GeneratePassword();

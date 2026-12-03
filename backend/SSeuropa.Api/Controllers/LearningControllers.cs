@@ -72,6 +72,46 @@ public class ClassesController(ClassService classService, IValidator<CreateClass
     }
 }
 
+/// <summary>Weekly live classes: name + batch + week days + time (Italy time) + own link, no dates.</summary>
+[ApiController]
+[Authorize]
+[Route("api/daily-classes")]
+public class DailyClassesController(DailyClassService service) : ControllerBase
+{
+    [HttpGet]
+    [Authorize(Roles = "SuperAdmin,Admin,Staff,Mentor")]
+    [TeamModule(TeamPermissions.Classes)]
+    public async Task<ActionResult<ApiResponse<IReadOnlyList<DailyClassDto>>>> Get(CancellationToken ct)
+        => Ok(ApiResponse<IReadOnlyList<DailyClassDto>>.Ok(await service.GetForTeamAsync(ct)));
+
+    /// <summary>A student's own batches' classes; the link only while a class is open.</summary>
+    [HttpGet("mine")]
+    [Authorize(Roles = "User")]
+    public async Task<ActionResult<ApiResponse<IReadOnlyList<DailyClassDto>>>> Mine(CancellationToken ct)
+        => Ok(ApiResponse<IReadOnlyList<DailyClassDto>>.Ok(await service.GetMineAsync(ct)));
+
+    [HttpPost]
+    [Authorize(Roles = "SuperAdmin,Admin,Staff,Mentor")]
+    [TeamModule(TeamPermissions.Classes)]
+    public async Task<ActionResult<ApiResponse<DailyClassDto>>> Create([FromBody] SaveDailyClassRequest request, CancellationToken ct)
+        => Ok(ApiResponse<DailyClassDto>.Ok(await service.CreateAsync(request, ct), "Live class added."));
+
+    [HttpPut("{id:guid}")]
+    [Authorize(Roles = "SuperAdmin,Admin,Staff,Mentor")]
+    [TeamModule(TeamPermissions.Classes)]
+    public async Task<ActionResult<ApiResponse<DailyClassDto>>> Save(Guid id, [FromBody] SaveDailyClassRequest request, CancellationToken ct)
+        => Ok(ApiResponse<DailyClassDto>.Ok(await service.UpdateAsync(id, request, ct), "Live class saved."));
+
+    [HttpDelete("{id:guid}")]
+    [Authorize(Roles = "SuperAdmin,Admin,Staff,Mentor")]
+    [TeamModule(TeamPermissions.Classes)]
+    public async Task<ActionResult<ApiResponse<object>>> Delete(Guid id, CancellationToken ct)
+    {
+        await service.DeleteAsync(id, ct);
+        return Ok(ApiResponse<object>.Ok(new { }, "Live class removed."));
+    }
+}
+
 [ApiController]
 [Authorize]
 [Route("api/materials")]

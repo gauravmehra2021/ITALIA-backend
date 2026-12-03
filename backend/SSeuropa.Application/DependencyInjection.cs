@@ -14,6 +14,7 @@ public static class DependencyInjection
         services.AddScoped<CurriculumService>();
         services.AddScoped<TranslationService>();
         services.AddScoped<ClassService>();
+        services.AddScoped<DailyClassService>();
         services.AddScoped<MaterialService>();
         services.AddScoped<AssessmentService>();
         services.AddScoped<AssignmentService>();

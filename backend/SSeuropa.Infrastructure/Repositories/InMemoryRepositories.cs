@@ -775,3 +775,28 @@ public class InMemoryWebPushSubscriptionRepository(InMemoryStore store) : IWebPu
         return Task.CompletedTask;
     }
 }
+
+public class InMemoryDailyClassRepository(InMemoryStore store) : IDailyClassRepository
+{
+    public Task<DailyClass?> GetByIdAsync(Guid id, CancellationToken ct = default)
+    {
+        lock (store.DailyClasses) return Task.FromResult(store.DailyClasses.FirstOrDefault(c => c.Id == id && !c.IsDeleted));
+    }
+
+    public Task<IReadOnlyList<DailyClass>> GetAllAsync(CancellationToken ct = default)
+    {
+        lock (store.DailyClasses) return Task.FromResult<IReadOnlyList<DailyClass>>(store.DailyClasses.Where(c => !c.IsDeleted).ToList());
+    }
+
+    public Task<DailyClass> AddAsync(DailyClass item, CancellationToken ct = default)
+    {
+        lock (store.DailyClasses) store.DailyClasses.Add(item);
+        return Task.FromResult(item);
+    }
+
+    public Task UpdateAsync(DailyClass item, CancellationToken ct = default)
+    {
+        item.UpdatedAtUtc = DateTime.UtcNow;
+        return Task.CompletedTask;
+    }
+}

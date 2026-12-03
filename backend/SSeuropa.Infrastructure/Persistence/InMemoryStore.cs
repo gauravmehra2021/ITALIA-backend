@@ -36,6 +36,7 @@ public class InMemoryStore
     public List<AiSession> AiSessions { get; } = [];
     public List<Enquiry> Enquiries { get; } = [];
     public List<Batch> Batches { get; } = [];
+    public List<DailyClass> DailyClasses { get; } = [];
     public List<ContentTranslation> Translations { get; } = [];
     public List<Assignment> Assignments { get; } = [];
     public List<AssignmentSubmission> AssignmentSubmissions { get; } = [];

@@ -786,3 +786,21 @@ public class MongoWebPushSubscriptionRepository(MongoDbContext db) : IWebPushSub
         db.WebPushSubscriptions.UpdateOneAsync(x => x.Endpoint == endpoint,
             Builders<WebPushSubscription>.Update.Set(x => x.LastSuccessAtUtc, DateTime.UtcNow), cancellationToken: ct);
 }
+
+public class MongoDailyClassRepository(MongoDbContext db) : IDailyClassRepository
+{
+    public async Task<DailyClass?> GetByIdAsync(Guid id, CancellationToken ct = default) =>
+        await db.DailyClasses.Find(c => c.Id == id && !c.IsDeleted).FirstOrDefaultAsync(ct);
+
+    public async Task<IReadOnlyList<DailyClass>> GetAllAsync(CancellationToken ct = default) =>
+        await db.DailyClasses.Find(c => !c.IsDeleted).ToListAsync(ct);
+
+    public async Task<DailyClass> AddAsync(DailyClass item, CancellationToken ct = default)
+    {
+        await db.DailyClasses.InsertOneAsync(item, cancellationToken: ct);
+        return item;
+    }
+
+    public Task UpdateAsync(DailyClass item, CancellationToken ct = default) =>
+        MongoRepoHelpers.ReplaceAsync(db.DailyClasses, item, ct);
+}

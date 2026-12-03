@@ -123,6 +123,24 @@ public class WebPushTests : IClassFixture<WebApplicationFactory<Program>>
 
     private static async Task WaitUntilAsync(Func<bool> condition) => await WaitUntilAsync(() => Task.FromResult(condition()));
 
+    [Fact]
+    public async Task TestPopUp_GoesOnlyToMyOwnBrowsers_AndSaysWhenNoneIsOn()
+    {
+        var student = await DemoLoginAsync("priya@sseuropa.demo");
+        var none = await SendAsync<JsonElement>(HttpMethod.Post, "/api/system/push-test", student);
+        none.GetProperty("browsers").GetInt32().Should().Be(0);
+        none.GetProperty("problems")[0].GetString().Should().Contain("Turn them on first");
+
+        var endpoint = $"https://fcm.googleapis.com/fcm/send/{Guid.NewGuid():N}";
+        (await RawAsync(HttpMethod.Post, "/api/notifications/push/subscribe", student, Body(endpoint))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var result = await SendAsync<JsonElement>(HttpMethod.Post, "/api/system/push-test", student);
+        result.GetProperty("browsers").GetInt32().Should().Be(1);
+        result.GetProperty("sent").GetInt32().Should().Be(1);
+        _sender.Sent.Should().ContainSingle(s => s.Endpoint == endpoint && s.Payload.Contains("Test pop-up"));
+        (await _client.PostAsync("/api/system/push-test", null)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+    }
+
     private static async Task WaitUntilAsync(Func<Task<bool>> condition)
     {
         for (var i = 0; i < 100; i++)

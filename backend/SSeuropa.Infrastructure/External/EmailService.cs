@@ -1,5 +1,3 @@
-using System.Net;
-using System.Net.Mail;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using SSeuropa.Application.Interfaces;
@@ -10,11 +8,15 @@ public class EmailService : IEmailService
 {
     private readonly IConfiguration _config;
     private readonly ILogger<EmailService> _logger;
+    private readonly EmailOutbox _outbox;
+    private readonly EmailDiagnostics _diagnostics;
 
-    public EmailService(IConfiguration config, ILogger<EmailService> logger)
+    public EmailService(IConfiguration config, ILogger<EmailService> logger, EmailOutbox outbox, EmailDiagnostics diagnostics)
     {
         _config = config;
         _logger = logger;
+        _outbox = outbox;
+        _diagnostics = diagnostics;
     }
 
     public async Task SendStaffInvitationAsync(string toEmail, string recipientName, string role, string temporaryPassword, CancellationToken ct = default)
@@ -145,81 +147,35 @@ https://sseuropa.com";
         await SendEmailAsync(toEmail, subject, body, ct);
     }
 
-    private async Task SendEmailAsync(string toEmail, string subject, string body, CancellationToken ct)
+    /// <summary>
+    /// Queues the email and returns at once: the request that triggered it (create student, reset password,
+    /// sign-up code …) never waits for the mail server, so a slow or broken server can't make the admin
+    /// time out after the change was already saved. <see cref="EmailOutboxSender"/> sends it with retries.
+    /// </summary>
+    private Task SendEmailAsync(string toEmail, string subject, string body, CancellationToken ct)
     {
-        var smtpHost = _config["Email:SmtpHost"]
-            ?? _config["SMTP_HOST"]
-            ?? Environment.GetEnvironmentVariable("SMTP_HOST");
-        var smtpPortStr = _config["Email:SmtpPort"]
-            ?? _config["SMTP_PORT"]
-            ?? Environment.GetEnvironmentVariable("SMTP_PORT");
-        var smtpPort = int.TryParse(smtpPortStr, out var port) ? port : 587;
-        var smtpUser = _config["Email:SmtpUser"]
-            ?? _config["SMTP_USER"]
-            ?? Environment.GetEnvironmentVariable("SMTP_USER");
-        var smtpPass = _config["Email:SmtpPassword"]
-            ?? _config["SMTP_PASSWORD"]
-            ?? Environment.GetEnvironmentVariable("SMTP_PASSWORD");
-        var fromAddress = _config["Email:FromAddress"]
-            ?? _config["SMTP_FROM_ADDRESS"]
-            ?? Environment.GetEnvironmentVariable("SMTP_FROM_ADDRESS")
-            ?? "noreply@sseuropa.com";
-        var fromName = _config["Email:FromName"]
-            ?? _config["SMTP_FROM_NAME"]
-            ?? Environment.GetEnvironmentVariable("SMTP_FROM_NAME")
-            ?? "SS Europa";
-
-        // Email:Enabled=false keeps every email in the log only (the test suite sets it).
-        var isConfigured = !string.Equals(_config["Email:Enabled"], "false", StringComparison.OrdinalIgnoreCase) &&
-                           !string.IsNullOrWhiteSpace(smtpHost) &&
-                           !string.IsNullOrWhiteSpace(smtpUser) &&
-                           !string.IsNullOrWhiteSpace(smtpPass) &&
-                           !smtpPass.StartsWith("YOUR_", StringComparison.OrdinalIgnoreCase);
-
-        if (isConfigured)
+        var settings = EmailSettings.From(_config);
+        if (!settings.IsConfigured)
         {
-            try
-            {
-                using var client = new SmtpClient(smtpHost, smtpPort)
-                {
-                    Credentials = new NetworkCredential(smtpUser, smtpPass),
-                    EnableSsl = true
-                };
-
-                var htmlBody = $@"
-<div style=""font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden;"">
-  <div style=""background: #0D5C75; padding: 24px; text-align: center;"">
-    <h1 style=""color: #ffffff; margin: 0; font-size: 24px; letter-spacing: 1px;"">SS EUROPA</h1>
-    <p style=""color: #dbeafe; margin: 4px 0 0; font-size: 13px;"">Academic & Student Learning Platform</p>
-  </div>
-  <div style=""padding: 28px; color: #1e293b; line-height: 1.6; font-size: 15px;"">
-    {body.Replace("\r\n", "<br/>").Replace("\n", "<br/>")}
-  </div>
-  <div style=""background: #f8fafc; padding: 16px; text-align: center; font-size: 12px; color: #64748b; border-top: 1px solid #e2e8f0;"">
-    © 2026 SS Europa. All rights reserved. • <a href=""https://sseuropa.com"" style=""color: #0D5C75; text-decoration: none;"">sseuropa.com</a>
-  </div>
-</div>";
-
-                using var mail = new MailMessage
-                {
-                    From = new MailAddress(fromAddress, fromName),
-                    Subject = subject,
-                    Body = htmlBody,
-                    IsBodyHtml = true
-                };
-                mail.To.Add(toEmail);
-
-                await client.SendMailAsync(mail, ct);
-                _logger.LogInformation("Sent live email via SMTP {Host}:{Port} to {ToEmail} with subject '{Subject}'.", smtpHost, smtpPort, toEmail, subject);
-                return;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to send email via SMTP to {ToEmail}. Falling back to log-only output.", toEmail);
-            }
+            _diagnostics.Record(toEmail, subject, EmailDeliveryStatus.Simulated, settings.WhyNotConfigured, 0);
+            LogSimulated(toEmail, subject, body);
+            return Task.CompletedTask;
         }
 
-        // Development / unconfigured SMTP fallback:
+        var email = new OutgoingEmail(toEmail.Trim(), subject, body);
+        if (_outbox.TryEnqueue(email))
+        {
+            _diagnostics.Record(email.To, subject, EmailDeliveryStatus.Queued, null, 1, email.Id);
+        }
+        else
+        {
+            _diagnostics.Record(email.To, subject, EmailDeliveryStatus.Failed, "Email queue is full or closed.", 1, email.Id);
+            _logger.LogError("Email queue is full or closed; email to {ToEmail} ('{Subject}') was not sent.", email.To, subject);
+        }
+        return Task.CompletedTask;
+    }
+
+    private void LogSimulated(string toEmail, string subject, string body) =>
         _logger.LogInformation("==================================================\n" +
                                "[SIMULATED EMAIL DISPATCH]\n" +
                                "To: {ToEmail}\n" +
@@ -227,6 +183,4 @@ https://sseuropa.com";
                                "Body:\n{Body}\n" +
                                "==================================================",
                                toEmail, subject, body);
-    }
 }
-

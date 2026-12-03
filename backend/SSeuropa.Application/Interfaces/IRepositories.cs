@@ -305,3 +305,12 @@ public interface IBatchRepository
     Task UpdateAsync(Batch batch, CancellationToken ct = default);
     Task DeleteAsync(Guid id, CancellationToken ct = default);
 }
+
+/// <summary>Weekly live classes (days + time, no dates).</summary>
+public interface IDailyClassRepository
+{
+    Task<DailyClass?> GetByIdAsync(Guid id, CancellationToken ct = default);
+    Task<IReadOnlyList<DailyClass>> GetAllAsync(CancellationToken ct = default);
+    Task<DailyClass> AddAsync(DailyClass item, CancellationToken ct = default);
+    Task UpdateAsync(DailyClass item, CancellationToken ct = default);
+}

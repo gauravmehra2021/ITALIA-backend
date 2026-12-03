@@ -48,8 +48,16 @@ public class AuthService
     public async Task<UserDto> RegisterAsync(RegisterRequest request, CancellationToken ct = default)
     {
         var existing = await _users.GetByEmailAsync(request.Email, ct);
-        if (existing is not null)
+        if (existing is not null && !IsRemovedStudent(existing))
             throw new ConflictException("An account with this email already exists.");
+
+        if (existing is not null)
+        {
+            await ReopenRemovedStudentAsync(existing, request.Password, request.FirstName, request.LastName,
+                Common.PhoneNumbers.Clean(request.PhoneNumber, requireCountryCode: false), request.PreferredLanguage, ct);
+            await IssueOtpAsync(existing.Id, "verify", ct);
+            return Map(existing);
+        }
 
         var user = new User
         {
@@ -235,7 +243,7 @@ public class AuthService
     {
         var normalizedEmail = request.Email.Trim().ToLowerInvariant();
         var existing = await _users.GetByEmailAsync(normalizedEmail, ct);
-        if (existing is not null)
+        if (existing is not null && !IsRemovedStudent(existing))
             throw new ConflictException("An account with this email already exists.");
 
         var preferredLang = PreferredLanguage.English;
@@ -247,6 +255,13 @@ public class AuthService
 
         // Checked before the account is created, so a wrong number never leaves a half-made account.
         var phone = Common.PhoneNumbers.Clean(request.PhoneNumber, requireCountryCode: !string.IsNullOrWhiteSpace(request.PhoneNumber));
+
+        if (existing is not null)
+        {
+            await ReopenRemovedStudentAsync(existing, request.Password, request.FirstName, request.LastName, phone, preferredLang, ct);
+            var again = await IssueOtpAsync(existing.Id, "mobile_register", ct);
+            return new MobileAuthChallengeDto(again.Id.ToString(), again.ExpiresAtUtc.ToString("o"));
+        }
 
         var user = new User
         {
@@ -431,6 +446,40 @@ public class AuthService
         }
 
         throw new NotFoundException("Session", sessionId);
+    }
+
+    private static bool IsRemovedStudent(User user) => user.Role == UserRole.User && user.IsDeleted;
+
+    /// <summary>
+    /// A student the team removed signs up again with the same email: the same account opens again (old progress
+    /// kept) as a brand-new, unverified sign-up — no batches, so no courses until the team gives access again
+    /// (it shows under Students → "Payment pending"). The email code still has to be confirmed.
+    /// </summary>
+    private async Task ReopenRemovedStudentAsync(User user, string password, string firstName, string lastName,
+        string? phone, PreferredLanguage language, CancellationToken ct)
+    {
+        user.IsDeleted = false;
+        user.DeletedAtUtc = null;
+        user.Status = AccountStatus.PendingVerification;
+        user.EmailVerified = false;
+        user.PasswordHash = _hasher.Hash(password);
+        user.FirstName = firstName.Trim();
+        user.LastName = (lastName ?? "").Trim();
+        user.PhoneNumber = phone ?? user.PhoneNumber;
+        user.PreferredLanguage = language;
+        user.AddedByStaff = false;
+        user.MustChangePassword = false;
+        user.AwaitingLogin = false;
+        user.SetBatches([]);
+        await _users.UpdateAsync(user, ct);
+        _accessCache?.Invalidate(user.Id);
+        await _audit.AddAsync(new AuditLog
+        {
+            ActorUserId = user.Id,
+            Action = "register_reopened",
+            Resource = "user",
+            Details = $"Removed student {user.Email} signed up again"
+        }, ct);
     }
 
     private async Task<AuthResponse> CompleteLoginAsync(User user, string deviceId, string deviceName, CancellationToken ct, bool isDemo = false)

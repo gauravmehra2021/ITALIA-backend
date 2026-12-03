@@ -22,6 +22,11 @@ public static class DependencyInjection
         services.AddSingleton<IStorageService, MockStorageService>();
         services.AddSingleton<IPaymentGateway, MockPaymentGateway>();
         services.AddHttpClient<IAiLearningService, GeminiAiLearningService>();
+        // Emails are queued and sent in the background (retries, IPv4 first, timeouts); see EmailDelivery.cs.
+        services.AddSingleton<EmailOutbox>();
+        services.AddSingleton<EmailDiagnostics>();
+        services.AddSingleton<SmtpMailer>();
+        services.AddHostedService<EmailOutboxSender>();
         services.AddSingleton<IEmailService, EmailService>();
         services.AddSingleton<IAwsS3Service, AwsS3Service>();
 
@@ -35,11 +40,15 @@ public static class DependencyInjection
         // Scheduled assignment deadline reminders (see the class for settings).
         services.AddSingleton<Background.AssignmentDeadlineReminderService>();
         services.AddHostedService(sp => sp.GetRequiredService<Background.AssignmentDeadlineReminderService>());
+        // Daily live classes: notification to the batch's students 5 minutes before the start.
+        services.AddSingleton<Background.DailyClassReminderService>();
+        services.AddHostedService(sp => sp.GetRequiredService<Background.DailyClassReminderService>());
 
         // Web Push (system pop-ups even when the portal tab is closed). Off until WebPush keys are set.
         services.AddSingleton(configuration.GetSection("WebPush").Get<SSeuropa.Application.Services.WebPushOptions>()
                               ?? new SSeuropa.Application.Services.WebPushOptions());
         services.AddSingleton<WebPush.WebPushQueue>();
+        services.AddSingleton<WebPush.WebPushDiagnostics>();
         services.AddSingleton<WebPush.IWebPushSender, WebPush.VapidWebPushSender>();
         services.AddSingleton<INotificationChannel, WebPush.WebPushNotificationChannel>();
         services.AddSingleton<WebPush.WebPushDispatcher>();
@@ -130,6 +139,7 @@ public static class DependencyInjection
             services.AddScoped<IAiSessionRepository, MongoAiSessionRepository>();
             services.AddScoped<IEnquiryRepository, MongoEnquiryRepository>();
             services.AddScoped<IBatchRepository, MongoBatchRepository>();
+            services.AddScoped<IDailyClassRepository, MongoDailyClassRepository>();
             services.AddScoped<IAssignmentRepository, MongoAssignmentRepository>();
             services.AddScoped<ILearningResourceRepository, MongoLearningResourceRepository>();
             services.AddScoped<ICurriculumRepository, MongoCurriculumRepository>();
@@ -163,6 +173,7 @@ public static class DependencyInjection
             services.AddScoped<IAiSessionRepository, InMemoryAiSessionRepository>();
             services.AddScoped<IEnquiryRepository, InMemoryEnquiryRepository>();
             services.AddScoped<IBatchRepository, InMemoryBatchRepository>();
+            services.AddScoped<IDailyClassRepository, InMemoryDailyClassRepository>();
             services.AddScoped<IAssignmentRepository, InMemoryAssignmentRepository>();
             services.AddScoped<ILearningResourceRepository, InMemoryLearningResourceRepository>();
             services.AddScoped<ICurriculumRepository, InMemoryCurriculumRepository>();
