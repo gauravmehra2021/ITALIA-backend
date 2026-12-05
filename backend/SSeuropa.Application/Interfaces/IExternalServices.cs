@@ -6,7 +6,8 @@ namespace SSeuropa.Application.Interfaces;
 
 public interface IJwtTokenService
 {
-    string CreateAccessToken(User user, out DateTime expiresAtUtc);
+    /// <param name="isApp">True for the phone app: the token carries client=app, so signing out on the website leaves it valid.</param>
+    string CreateAccessToken(User user, out DateTime expiresAtUtc, bool isApp = false);
     string CreateRefreshToken();
 }
 

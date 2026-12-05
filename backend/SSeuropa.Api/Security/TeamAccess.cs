@@ -74,7 +74,7 @@ public sealed class TeamAccessFilter(TeamAccessCache cache, IUserRepository user
             context.Result = Fail(StatusCodes.Status401Unauthorized, "Your role has changed. Please sign in again.");
             return;
         }
-        if (user.AccessRevokedAtUtc is { } revokedAt && IssuedAt(principal) is { } issuedAt && issuedAt < revokedAt)
+        if (user.RevokedBefore(ClientKind.IsApp(principal)) is { } revokedAt && IssuedAt(principal) is { } issuedAt && issuedAt < revokedAt)
         {
             context.Result = Fail(StatusCodes.Status401Unauthorized, "You were signed out (password, email or access changed). Please sign in again.");
             return;

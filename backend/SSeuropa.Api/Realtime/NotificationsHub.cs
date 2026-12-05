@@ -2,6 +2,7 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
+using SSeuropa.Application.Common;
 using SSeuropa.Application.DTOs;
 using SSeuropa.Application.Interfaces;
 using SSeuropa.Application.Services;
@@ -137,7 +138,7 @@ public sealed class NotificationsHub(
         var roleValue = principal.FindFirstValue(ClaimTypes.Role) ?? principal.FindFirstValue("role");
         if (!Enum.TryParse<UserRole>(roleValue, out var tokenRole) || tokenRole != user.Role) return null;
 
-        if (user.AccessRevokedAtUtc is { } revokedAt
+        if (user.RevokedBefore(ClientKind.IsApp(principal)) is { } revokedAt
             && long.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Iat), out var iat)
             && DateTimeOffset.FromUnixTimeSeconds(iat).UtcDateTime < revokedAt)
             return null;

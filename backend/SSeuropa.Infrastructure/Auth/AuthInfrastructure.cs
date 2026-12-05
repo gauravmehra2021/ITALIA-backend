@@ -5,6 +5,7 @@ using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
+using SSeuropa.Application.Common;
 using SSeuropa.Application.Interfaces;
 using SSeuropa.Domain.Entities;
 using SSeuropa.Domain.Enums;
@@ -13,7 +14,7 @@ namespace SSeuropa.Infrastructure.Auth;
 
 public class JwtTokenService(IConfiguration configuration) : IJwtTokenService
 {
-    public string CreateAccessToken(User user, out DateTime expiresAtUtc)
+    public string CreateAccessToken(User user, out DateTime expiresAtUtc, bool isApp = false)
     {
         var key = configuration["Jwt:Key"] ?? "SSEuropa-Demo-Signing-Key-At-Least-32-Chars!";
         var issuer = configuration["Jwt:Issuer"] ?? "SSeuropa";
@@ -30,7 +31,9 @@ public class JwtTokenService(IConfiguration configuration) : IJwtTokenService
             new(ClaimTypes.NameIdentifier, user.Id.ToString()),
             new(ClaimTypes.Name, user.FullName),
             new(ClaimTypes.Role, user.Role.ToString()),
-            new("role", user.Role.ToString())
+            new("role", user.Role.ToString()),
+            // Website or phone app: each signs out on its own (see User.RevokedBefore).
+            new(ClientKind.ClaimType, isApp ? ClientKind.App : ClientKind.Web)
         };
 
         var creds = new SigningCredentials(

@@ -91,7 +91,7 @@ public class AuthController(
     {
         if (currentUser.UserId is null) return Unauthorized();
         var issuedAt = IssuedAt(User);
-        var user = await authService.ChangePasswordAsync(currentUser.UserId.Value, request, ct, issuedAt);
+        var user = await authService.ChangePasswordAsync(currentUser.UserId.Value, request, ct, issuedAt, ClientKind.IsApp(User));
         return Ok(ApiResponse<UserDto>.Ok(user, "Password changed."));
     }
 
@@ -111,7 +111,7 @@ public class AuthController(
     public async Task<ActionResult<ApiResponse<object>>> Logout(CancellationToken ct)
     {
         if (currentUser.UserId is null) return Unauthorized();
-        await authService.LogoutAsync(currentUser.UserId.Value, ct);
+        await authService.LogoutAsync(currentUser.UserId.Value, ct, ClientKind.IsApp(User));
         return Ok(ApiResponse<object>.Ok(new { }, "Logged out."));
     }
 

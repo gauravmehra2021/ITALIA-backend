@@ -228,10 +228,11 @@ public class AuthService
         var user = await _users.GetByIdAsync(session.UserId, ct);
         if (user is null || user.IsDeleted || user.Status is AccountStatus.Suspended or AccountStatus.Disabled)
             throw new UnauthorizedAccessDomainException("Invalid or expired refresh token.");
-        if (user.AccessRevokedAtUtc is { } revoked && session.CreatedAtUtc < revoked)
+        var isApp = IsAppDevice(session.DeviceId);
+        if (user.RevokedBefore(isApp) is { } revoked && session.CreatedAtUtc < revoked)
             throw new UnauthorizedAccessDomainException("Invalid or expired refresh token.");
 
-        var newAccess = _jwt.CreateAccessToken(user, out _);
+        var newAccess = _jwt.CreateAccessToken(user, out _, isApp);
         var newRefresh = _jwt.CreateRefreshToken();
         session.RefreshToken = HashToken(newRefresh);
         session.ExpiresAtUtc = DateTime.UtcNow.AddDays(7);
@@ -361,7 +362,7 @@ public class AuthService
     }
 
     /// <summary>Signed-in user replaces their password (required after a temporary password from the team).</summary>
-    public async Task<UserDto> ChangePasswordAsync(Guid userId, ChangePasswordRequest request, CancellationToken ct = default, DateTime? sessionIssuedAtUtc = null)
+    public async Task<UserDto> ChangePasswordAsync(Guid userId, ChangePasswordRequest request, CancellationToken ct = default, DateTime? sessionIssuedAtUtc = null, bool isApp = false)
     {
         var user = await _users.GetByIdAsync(userId, ct) ?? throw new NotFoundException("User", userId);
         if (!_hasher.Verify(request.CurrentPassword ?? "", user.PasswordHash))
@@ -376,6 +377,11 @@ public class AuthService
         user.MustChangePassword = false;
         // Older sign-in tokens stop working. This session's token was issued at sessionIssuedAtUtc, so it stays valid.
         user.AccessRevokedAtUtc = (sessionIssuedAtUtc ?? DateTime.UtcNow).AddSeconds(-1);
+        // Signed in on the website and in the app at once: the other one is signed out now, even if it signed in later.
+        var nowUtc = DateTime.UtcNow;
+        var nowSecond = new DateTime(nowUtc.Ticks - nowUtc.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+        if (isApp) user.WebSignedOutAtUtc = nowSecond;
+        else user.AppSignedOutAtUtc = nowSecond;
         await _users.UpdateAsync(user, ct);
         _accessCache?.Invalidate(user.Id);
         foreach (var session in (await _sessions.GetByUserAsync(userId, ct)).Where(s => !s.IsRevoked))
@@ -394,17 +400,25 @@ public class AuthService
         return Map(user);
     }
 
-    public async Task LogoutAsync(Guid userId, CancellationToken ct = default)
+    /// <summary>
+    /// Signs out on the website or in the phone app only (<paramref name="isApp"/>); the other stays signed in.
+    /// Password changes and the team's actions still sign out everywhere (AccessRevokedAtUtc).
+    /// </summary>
+    public async Task LogoutAsync(Guid userId, CancellationToken ct = default, bool isApp = false)
     {
         var user = await _users.GetByIdAsync(userId, ct);
         if (user is not null)
         {
-            user.AccessRevokedAtUtc = DateTime.UtcNow;
+            var now = DateTime.UtcNow;
+            // Whole seconds, like the token's issue time, so a sign-in straight after this one still works.
+            var second = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+            if (isApp) user.AppSignedOutAtUtc = second;
+            else user.WebSignedOutAtUtc = second;
             await _users.UpdateAsync(user, ct);
             _accessCache?.Invalidate(user.Id);
         }
 
-        foreach (var session in (await _sessions.GetByUserAsync(userId, ct)).Where(s => !s.IsRevoked))
+        foreach (var session in (await _sessions.GetByUserAsync(userId, ct)).Where(s => !s.IsRevoked && IsAppDevice(s.DeviceId) == isApp))
         {
             session.IsRevoked = true;
             session.RevokedAtUtc = DateTime.UtcNow;
@@ -484,17 +498,19 @@ public class AuthService
 
     private async Task<AuthResponse> CompleteLoginAsync(User user, string deviceId, string deviceName, CancellationToken ct, bool isDemo = false)
     {
-        // One active device/session per student
-        var existing = await _sessions.GetActiveByUserAsync(user.Id, ct);
-        var isFirst = existing is null;
-        if (existing is not null)
+        // One web session and one phone-app session at a time: signing in replaces the older session
+        // of the same kind only, so a student can stay signed in on the website and the app together.
+        var isApp = IsAppDevice(deviceId);
+        var active = (await _sessions.GetByUserAsync(user.Id, ct)).Where(s => !s.IsRevoked).ToList();
+        var isFirst = active.Count == 0;
+        foreach (var existing in active.Where(s => IsAppDevice(s.DeviceId) == isApp))
         {
             existing.IsRevoked = true;
             existing.RevokedAtUtc = DateTime.UtcNow;
             await _sessions.UpdateAsync(existing, ct);
         }
 
-        var accessToken = _jwt.CreateAccessToken(user, out var expires);
+        var accessToken = _jwt.CreateAccessToken(user, out var expires, isApp);
         var refresh = _jwt.CreateRefreshToken();
         var session = new UserSession
         {
@@ -589,6 +605,10 @@ public class AuthService
 
 
     /// <summary>The demo code works only where Auth:AllowDemoOtp is on (local development and tests), never live.</summary>
+    /// <summary>The phone app sends device ids starting with "app-" (older app builds used "mobile-app").</summary>
+    internal static bool IsAppDevice(string? deviceId) =>
+        deviceId is not null && (deviceId.StartsWith("app-", StringComparison.Ordinal) || deviceId == "mobile-app");
+
     private bool IsDemoCode(string code) =>
         _options.AllowDemoOtp && FixedEquals(Common.AuthOptions.DemoCode, code.Trim());
 

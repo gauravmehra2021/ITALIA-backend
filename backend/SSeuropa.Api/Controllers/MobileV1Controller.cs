@@ -96,7 +96,7 @@ public class MobileV1Controller(
     {
         if (currentUser.UserId.HasValue)
         {
-            await authService.LogoutAsync(currentUser.UserId.Value, ct);
+            await authService.LogoutAsync(currentUser.UserId.Value, ct, ClientKind.IsApp(User));
         }
         return NoContent();
     }

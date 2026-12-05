@@ -69,5 +69,20 @@ public class User : EntityBase
     /// <summary>Sign-in tokens issued before this moment are refused (set when the Super Admin resets a password, suspends or re-roles a member).</summary>
     public DateTime? AccessRevokedAtUtc { get; set; }
 
+    /// <summary>The person signed out on the website: website tokens issued before this moment are refused (the phone app stays signed in).</summary>
+    public DateTime? WebSignedOutAtUtc { get; set; }
+
+    /// <summary>The person signed out in the phone app: app tokens issued before this moment are refused (the website stays signed in).</summary>
+    public DateTime? AppSignedOutAtUtc { get; set; }
+
+    /// <summary>Tokens of this kind (website or phone app) issued before the returned moment are no longer valid.</summary>
+    public DateTime? RevokedBefore(bool isApp)
+    {
+        var own = isApp ? AppSignedOutAtUtc : WebSignedOutAtUtc;
+        if (AccessRevokedAtUtc is null) return own;
+        if (own is null) return AccessRevokedAtUtc;
+        return own > AccessRevokedAtUtc ? own : AccessRevokedAtUtc;
+    }
+
     public string FullName => $"{FirstName} {LastName}".Trim();
 }
